@@ -204,6 +204,7 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
         <li><a href="#o-que-faz" data-i18n="navWhat">O que faz</a></li>
         <li><a href="#chd-ou-iso" data-i18n="navChdIso">CHD ou ISO?</a></li>
         <li><a href="#plataformas" data-i18n="navPlatforms">Plataformas</a></li>
+        <li><a href="#downloads" data-i18n="navDownloads">Downloads</a></li>
         <li><a href="#compilar" data-i18n="navBuild">Como compilar</a></li>
         <li><a href="#usar" data-i18n="navUse">Como usar</a></li>
         <li><a href="#limites" data-i18n="navLimits">Limites</a></li>
@@ -234,7 +235,8 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
             <li data-i18n="badge4">Licença GPL-3.0-only</li>
           </ul>
           <div class="acoes">
-            <a class="botao principal" href="#compilar" data-i18n="ctaBuild">Como compilar</a>
+            <a class="botao principal" href="#downloads" data-i18n="ctaDownloads">Baixar executável pronto</a>
+            <a class="botao" href="#compilar" data-i18n="ctaBuild">Como compilar</a>
             <a class="botao" href="#chd-ou-iso" data-i18n="ctaChdIso">CHD ou ISO: qual escolher?</a>
           </div>
         </div>
@@ -383,6 +385,37 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
         <li data-i18n="platNote1">No Linux a GUI é X11: Wayland puro, sem XWayland, não abre a janela — a ferramenta avisa e aponta para a CLI.</li>
         <li data-i18n="platNote2">O .app/.dmg do macOS não é assinado nem notarizado, e o DMG final só nasce num Mac, com a ferramenta hdiutil do sistema.</li>
         <li data-i18n="platNote3">Nos demais sistemas não há janela: só a CLI, com a mesma conversão completa.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="downloads" aria-labelledby="titulo-downloads">
+    <div class="envoltura">
+      <h2 id="titulo-downloads" data-i18n="dlTitle">Downloads: executáveis prontos</h2>
+      <p class="suave" data-i18n-html="dlLead">Não pode ou não quer compilar? O escopo do projeto inclui <strong>arquivos executáveis distribuíveis</strong>, prontos para baixar e usar, publicados nas <strong>releases do GitHub</strong>. É só baixar o arquivo do seu sistema e abrir — sem instalar Rust, sem compilar nada.</p>
+      <div class="grade">
+        <article class="cartao destaque">
+          <h3>Windows</h3>
+          <ul>
+            <li data-i18n-html="dlWin1"><code>cue2chd-&lt;versão&gt;-windows-x86_64.exe</code> — para PCs Windows comuns (Intel/AMD 64 bits).</li>
+            <li data-i18n-html="dlWin2"><code>cue2chd-&lt;versão&gt;-windows-arm64.exe</code> — para Windows em ARM64.</li>
+          </ul>
+          <p data-i18n="dlWinText">Executável único com ícone oficial: sem argumentos abre a janela; com comandos, é a CLI. Sem instalador e sem runtime para instalar.</p>
+        </article>
+        <article class="cartao destaque">
+          <h3>Linux</h3>
+          <ul>
+            <li data-i18n-html="dlLin1"><code>cue2chd-&lt;versão&gt;-linux-x86_64.elf</code> — para Linux 64 bits (Intel/AMD).</li>
+          </ul>
+          <p data-i18n="dlLinText">Executável único: sem argumentos abre a janela (X11; Wayland via XWayland); com comandos, é a CLI. Se o sistema pedir, marque o arquivo como executável antes de abrir.</p>
+        </article>
+      </div>
+      <div class="acoes">
+        <a class="botao principal" href="https://github.com/devv-gabriel/CUE2CHD/releases" data-i18n="dlButton">Baixar nas releases do GitHub</a>
+      </div>
+      <ul class="notas">
+        <li data-i18n-html="dlNote1">Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href="#compilar">Como compilar</a> mostra o caminho de cada um.</li>
+        <li data-i18n="dlNote2">Confira o SHA-256 do arquivo baixado com o publicado junto da release, quando disponível.</li>
       </ul>
     </div>
   </section>
@@ -539,6 +572,18 @@ const textos = {
 "navChdIso": "CHD ou ISO?",
 "navPlatforms": "Plataformas",
 "navBuild": "Como compilar",
+"navDownloads": "Downloads",
+"ctaDownloads": "Baixar executável pronto",
+"dlTitle": "Downloads: executáveis prontos",
+"dlLead": "Não pode ou não quer compilar? O escopo do projeto inclui <strong>arquivos executáveis distribuíveis</strong>, prontos para baixar e usar, publicados nas <strong>releases do GitHub</strong>. É só baixar o arquivo do seu sistema e abrir — sem instalar Rust, sem compilar nada.",
+"dlWin1": "<code>cue2chd-&lt;versão&gt;-windows-x86_64.exe</code> — para PCs Windows comuns (Intel/AMD 64 bits).",
+"dlWin2": "<code>cue2chd-&lt;versão&gt;-windows-arm64.exe</code> — para Windows em ARM64.",
+"dlWinText": "Executável único com ícone oficial: sem argumentos abre a janela; com comandos, é a CLI. Sem instalador e sem runtime para instalar.",
+"dlLin1": "<code>cue2chd-&lt;versão&gt;-linux-x86_64.elf</code> — para Linux 64 bits (Intel/AMD).",
+"dlLinText": "Executável único: sem argumentos abre a janela (X11; Wayland via XWayland); com comandos, é a CLI. Se o sistema pedir, marque o arquivo como executável antes de abrir.",
+"dlButton": "Baixar nas releases do GitHub",
+"dlNote1": "Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href=\"#compilar\">Como compilar</a> mostra o caminho de cada um.",
+"dlNote2": "Confira o SHA-256 do arquivo baixado com o publicado junto da release, quando disponível.",
 "navUse": "Como usar",
 "navLimits": "Limites",
 "navLicense": "Licença",
@@ -673,6 +718,18 @@ const textos = {
 "navChdIso": "CHD or ISO?",
 "navPlatforms": "Platforms",
 "navBuild": "How to build",
+"navDownloads": "Downloads",
+"ctaDownloads": "Download ready-to-use executable",
+"dlTitle": "Downloads: ready-to-use executables",
+"dlLead": "Can't or don't want to build it yourself? The project scope includes <strong>distributable executable files</strong>, ready to download and use, published on the <strong>GitHub releases</strong> page. Just download the file for your system and open it — no Rust to install, nothing to compile.",
+"dlWin1": "<code>cue2chd-&lt;version&gt;-windows-x86_64.exe</code> — for regular Windows PCs (64-bit Intel/AMD).",
+"dlWin2": "<code>cue2chd-&lt;version&gt;-windows-arm64.exe</code> — for Windows on ARM64.",
+"dlWinText": "Single executable with the official icon: with no arguments it opens the window; with commands, it is the CLI. No installer and no runtime to install.",
+"dlLin1": "<code>cue2chd-&lt;version&gt;-linux-x86_64.elf</code> — for 64-bit Linux (Intel/AMD).",
+"dlLinText": "Single executable: with no arguments it opens the window (X11; Wayland via XWayland); with commands, it is the CLI. If the system asks, mark the file as executable before opening it.",
+"dlButton": "Download from GitHub releases",
+"dlNote1": "The ready-made packages cover <strong>Windows and Linux</strong>. On other systems, build from source — the <a href=\"#compilar\">How to build</a> section shows the way for each one.",
+"dlNote2": "Check the SHA-256 of the downloaded file against the one published with the release, when available.",
 "navUse": "How to use",
 "navLimits": "Limits",
 "navLicense": "License",
@@ -807,6 +864,18 @@ const textos = {
 "navChdIso": "¿CHD o ISO?",
 "navPlatforms": "Plataformas",
 "navBuild": "Cómo compilar",
+"navDownloads": "Descargas",
+"ctaDownloads": "Descargar ejecutable listo",
+"dlTitle": "Descargas: ejecutables listos",
+"dlLead": "¿No puedes o no quieres compilar? El alcance del proyecto incluye <strong>archivos ejecutables distribuibles</strong>, listos para descargar y usar, publicados en las <strong>releases de GitHub</strong>. Solo descarga el archivo de tu sistema y ábrelo — sin instalar Rust, sin compilar nada.",
+"dlWin1": "<code>cue2chd-&lt;versión&gt;-windows-x86_64.exe</code> — para PCs Windows comunes (Intel/AMD de 64 bits).",
+"dlWin2": "<code>cue2chd-&lt;versión&gt;-windows-arm64.exe</code> — para Windows en ARM64.",
+"dlWinText": "Ejecutable único con icono oficial: sin argumentos abre la ventana; con comandos, es la CLI. Sin instalador y sin runtime que instalar.",
+"dlLin1": "<code>cue2chd-&lt;versión&gt;-linux-x86_64.elf</code> — para Linux de 64 bits (Intel/AMD).",
+"dlLinText": "Ejecutable único: sin argumentos abre la ventana (X11; Wayland vía XWayland); con comandos, es la CLI. Si el sistema lo pide, marca el archivo como ejecutable antes de abrirlo.",
+"dlButton": "Descargar en las releases de GitHub",
+"dlNote1": "Los paquetes listos cubren <strong>Windows y Linux</strong>. En los demás sistemas, compila desde el código fuente — la sección <a href=\"#compilar\">Cómo compilar</a> muestra el camino de cada uno.",
+"dlNote2": "Comprueba el SHA-256 del archivo descargado con el publicado junto a la release, cuando esté disponible.",
 "navUse": "Cómo usar",
 "navLimits": "Límites",
 "navLicense": "Licencia",
