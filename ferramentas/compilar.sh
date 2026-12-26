@@ -7,9 +7,16 @@
 #
 # O nome do arquivo sai do alvo real do Rust (rustc -vV / variável
 # CARGO_BUILD_TARGET), não do uname: sob Rosetta ou compilação cruzada
-# o uname mentiria a arquitetura. Falha em qualquer etapa aborta com
-# mensagem em português e código diferente de zero; nada é copiado
-# para dist/ pela metade (cópia via temporário + renomeação).
+# o uname mentiria a arquitetura. No Linux, aarch64 vira arm64 no nome
+# (cue2chd-<versão>-linux-arm64.elf), igual ao Windows: o arquivo se
+# identifica sozinho. Rodando em Linux x86_64, se o alvo
+# aarch64-unknown-linux-gnu, o linker cruzado e a libX11 arm64
+# estiverem disponíveis, gera também o .elf ARM64 em dist/; faltando
+# qualquer um, avisa exatamente o que instalar e mantém o sucesso do
+# nativo. Defina CUE2CHD_SEM_CRUZADO=1 para pular a tentativa cruzada.
+# Falha no build nativo aborta com mensagem em português e código
+# diferente de zero; nada é copiado para dist/ pela metade (cópia via
+# temporário + renomeação).
 set -eu
 CDPATH= cd -- "$(dirname -- "$0")/.."
 
@@ -24,7 +31,12 @@ command -v rustc >/dev/null 2>&1 || erro "rustc não encontrado no PATH: instale
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$HOST" ] || erro "não consegui descobrir o alvo do rustc (rustc -vV sem linha host:)"
 ALVO=${CARGO_BUILD_TARGET:-$HOST}
-ARQ=$(printf '%s' "$ALVO" | cut -d- -f1)
+ARQ_BRUTA=$(printf '%s' "$ALVO" | cut -d- -f1)
+case "$ARQ_BRUTA" in
+  aarch64) ARQ=arm64 ;;
+  i686|i586) ARQ=x86 ;;
+  *) ARQ=$ARQ_BRUTA ;;
+esac
 case "$ALVO" in
   *windows*) erro "alvo Windows ($ALVO): use ferramentas/compilar.ps1 no Windows" ;;
   *apple-darwin*) SISTEMA=macos ;;
@@ -65,7 +77,7 @@ trap 'rm -f "$TEMPORARIO" "$TEMPORARIO.dmg"; rm -rf "$TEMPORARIO-pasta"' EXIT IN
 
 # Copia via temporário: dist/ nunca fica com executável parcial.
 copiar_executavel() {
-  cp "$BINARIO" "$TEMPORARIO"
+  cp "${2:-$BINARIO}" "$TEMPORARIO"
   chmod +x "$TEMPORARIO"
   mv -f "$TEMPORARIO" "dist/$1"
 }
@@ -75,6 +87,83 @@ mostrar_sha256() {
     sha256sum "dist/$1"
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "dist/$1"
+  fi
+}
+
+
+# Compilação cruzada Linux x86_64 -> ARM64 (e o caminho inverso):
+# só tenta com alvo, linker e libX11 da outra arquitetura presentes;
+# faltando algo, diz o que instalar sem quebrar o executável nativo.
+compilar_cruzado_linux() {
+  if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+    echo "CARGO_BUILD_TARGET definido ($ALVO): gerando só esse alvo, sem cruzado extra."
+    return 0
+  fi
+  if [ -n "${CUE2CHD_SEM_CRUZADO:-}" ]; then
+    echo "CUE2CHD_SEM_CRUZADO definido: pulando a compilação cruzada."
+    return 0
+  fi
+  case "$ARQ" in
+    x86_64)
+      ALVO_CRUZADO=aarch64-unknown-linux-gnu
+      ARQ_CRUZADA=arm64
+      LINKER_CRUZADO=aarch64-linux-gnu-gcc
+      PACOTE_LINKER=gcc-aarch64-linux-gnu
+      PACOTE_X11="libx11-dev:arm64 (antes: sudo dpkg --add-architecture arm64 e sudo apt update)"
+      ;;
+    arm64)
+      ALVO_CRUZADO=x86_64-unknown-linux-gnu
+      ARQ_CRUZADA=x86_64
+      LINKER_CRUZADO=x86_64-linux-gnu-gcc
+      PACOTE_LINKER=gcc-x86-64-linux-gnu
+      PACOTE_X11="libx11-dev:amd64 (antes: sudo dpkg --add-architecture amd64 e sudo apt update)"
+      ;;
+    *)
+      echo "Arquitetura $ARQ: sem compilação cruzada automática (só x86_64 <-> arm64)."
+      return 0
+      ;;
+  esac
+  NOME_CRUZADO="cue2chd-$VERSAO-linux-$ARQ_CRUZADA.elf"
+  FALTANDO=""
+  if command -v rustup >/dev/null 2>&1; then
+    rustup target list --installed 2>/dev/null | grep -qx "$ALVO_CRUZADO" \
+      || FALTANDO="$FALTANDO
+  - alvo Rust $ALVO_CRUZADO: rustup target add $ALVO_CRUZADO"
+  else
+    FALTANDO="$FALTANDO
+  - rustup não encontrado para conferir o alvo $ALVO_CRUZADO"
+  fi
+  if ! command -v "$LINKER_CRUZADO" >/dev/null 2>&1; then
+    FALTANDO="$FALTANDO
+  - linker cruzado $LINKER_CRUZADO: sudo apt install -y $PACOTE_LINKER"
+  else
+    CAMINHO_X11=$("$LINKER_CRUZADO" -print-file-name=libX11.so 2>/dev/null || echo libX11.so)
+    if [ "$CAMINHO_X11" = "libX11.so" ] || [ ! -e "$CAMINHO_X11" ]; then
+      FALTANDO="$FALTANDO
+  - libX11 da arquitetura $ARQ_CRUZADA: sudo apt install -y $PACOTE_X11"
+    fi
+  fi
+  if [ -n "$FALTANDO" ]; then
+    echo ""
+    echo "Executável Linux $ARQ_CRUZADA não gerado — falta:$FALTANDO"
+    echo "O executável nativo acima está pronto; instale o que falta e rode de novo para gerar os dois."
+    return 0
+  fi
+  echo ""
+  echo "Compilando também para Linux $ARQ_CRUZADA ($ALVO_CRUZADO)..."
+  VAR_LINKER=$(printf 'CARGO_TARGET_%s_LINKER' "$(printf '%s' "$ALVO_CRUZADO" | tr 'a-z-' 'A-Z_')")
+  if env "$VAR_LINKER=$LINKER_CRUZADO" cargo build --release --target "$ALVO_CRUZADO"; then
+    BINARIO_CRUZADO="target/$ALVO_CRUZADO/release/cue2chd"
+    if [ -f "$BINARIO_CRUZADO" ]; then
+      copiar_executavel "$NOME_CRUZADO" "$BINARIO_CRUZADO"
+      echo "Executável cruzado pronto (Linux $ARQ_CRUZADA .elf — GUI nativa X11 + CLI completa):"
+      echo "  dist/$NOME_CRUZADO"
+      mostrar_sha256 "$NOME_CRUZADO"
+    else
+      echo "aviso: compilação cruzada terminou sem gerar $BINARIO_CRUZADO; o nativo está pronto." >&2
+    fi
+  else
+    echo "aviso: compilação cruzada para $ARQ_CRUZADA falhou (veja acima); o executável nativo está pronto." >&2
   fi
 }
 
@@ -102,6 +191,15 @@ case "$SISTEMA" in
     else
       echo "  (ldd não encontrado; conferência de dependências pulada)"
     fi
+    compilar_cruzado_linux
+    echo ""
+    echo "Resumo dos executáveis Linux em dist/:"
+    for arquivo in "cue2chd-$VERSAO-linux-x86_64.elf" "cue2chd-$VERSAO-linux-arm64.elf"; do
+      if [ -f "dist/$arquivo" ]; then
+        echo "  dist/$arquivo"
+        mostrar_sha256 "$arquivo"
+      fi
+    done
     ;;
   macos)
     NOME="cue2chd-$VERSAO-macos-$ARQ"
