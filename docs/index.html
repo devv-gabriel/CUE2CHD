@@ -417,6 +417,7 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
       <ul class="notas">
         <li data-i18n-html="dlNote1">Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href="#compilar">Como compilar</a> mostra o caminho de cada um.</li>
         <li data-i18n="dlNote2">Confira o SHA-256 do arquivo baixado com o arquivo SHA256SUMS publicado junto da release.</li>
+        <li data-i18n-html="dlNote3"><strong>macOS e Linux via Homebrew</strong> (tap próprio): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. A fórmula baixa o código-fonte da release (tag <code>v1.4.1</code>), confere o SHA-256 e compila na sua máquina — as dependências que o Homebrew instala são de compilação (Rust e ferramentas de build); o produto continua zero dependências. No Linux, a GUI precisa da libX11 do sistema (a CLI funciona sem ela).</li>
       </ul>
     </div>
   </section>
@@ -455,7 +456,7 @@ powershell -ExecutionPolicy Bypass -File .\ferramentas\compilar.ps1</code></pre>
 
         <article class="cartao">
           <h3>macOS</h3>
-          <p data-i18n-html="buildMacText">Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew (tap próprio, compila do código-fonte da release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:</p>
+          <p data-i18n-html="buildMacText">Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew — funciona no macOS e no Linux (tap próprio, compila do código-fonte da release, tag v1.4.1; dependências só de compilação, produto zero dependências): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:</p>
           <pre tabindex="0" data-i18n-aria="ariaCodeMac" aria-label="Comandos para compilar e abrir o CUE2CHD no macOS"><code data-i18n="codeMac">./ferramentas/compilar.sh
 open dist/CUE2CHD-&lt;versão&gt;-macos-arm64.dmg
 ./dist/cue2chd-&lt;versão&gt;-macos-arm64 ajuda</code></pre>
@@ -586,6 +587,7 @@ const textos = {
 "dlButton": "Baixar nas releases do GitHub",
 "dlNote1": "Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href=\"#compilar\">Como compilar</a> mostra o caminho de cada um.",
 "dlNote2": "Confira o SHA-256 do arquivo baixado com o arquivo SHA256SUMS publicado junto da release.",
+"dlNote3": "<strong>macOS e Linux via Homebrew</strong> (tap próprio): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. A fórmula baixa o código-fonte da release (tag <code>v1.4.1</code>), confere o SHA-256 e compila na sua máquina — as dependências que o Homebrew instala são de compilação (Rust e ferramentas de build); o produto continua zero dependências. No Linux, a GUI precisa da libX11 do sistema (a CLI funciona sem ela).",
 "navUse": "Como usar",
 "navLimits": "Limites",
 "navLicense": "Licença",
@@ -669,7 +671,7 @@ const textos = {
 "buildLinText": "Gera <code>dist/cue2chd-&lt;versão&gt;-linux-&lt;arquitetura&gt;.elf</code>, copia os ícones PNG oficiais para <code>dist/icones/</code> e confere com <code>ldd</code>. Rodando em Linux x86_64, se o alvo <code>aarch64-unknown-linux-gnu</code>, o linker cruzado e a libX11 arm64 estiverem disponíveis, gera também o <code>.elf</code> ARM64; faltando qualquer um, avisa o que instalar sem quebrar o nativo (o caminho inverso também funciona). O .elf usa só bibliotecas do sistema (diretas: libc e libX11):",
 "ariaCodeLin": "Comandos para compilar e abrir o CUE2CHD no Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<versão>-linux-x86_64.elf\n./dist/cue2chd-<versão>-linux-x86_64.elf ajuda",
-"buildMacText": "Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew (tap próprio, compila do código-fonte da release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:",
+"buildMacText": "Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew — funciona no macOS e no Linux (tap próprio, compila do código-fonte da release, tag v1.4.1; dependências só de compilação, produto zero dependências): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:",
 "ariaCodeMac": "Comandos para compilar e abrir o CUE2CHD no macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<versão>-macos-arm64.dmg\n./dist/cue2chd-<versão>-macos-arm64 ajuda",
 "buildOtherTitle": "Outros sistemas (versão CLI)",
@@ -733,6 +735,7 @@ const textos = {
 "dlButton": "Download from GitHub releases",
 "dlNote1": "The ready-made packages cover <strong>Windows and Linux</strong>. On other systems, build from source — the <a href=\"#compilar\">How to build</a> section shows the way for each one.",
 "dlNote2": "Check the SHA-256 of the downloaded file against the SHA256SUMS file published with the release.",
+"dlNote3": "<strong>macOS and Linux via Homebrew</strong> (own tap): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. The formula downloads the release source (tag <code>v1.4.1</code>), checks its SHA-256 and builds on your machine — the dependencies Homebrew installs are build-time only (Rust and build tools); the product itself remains zero-dependency. On Linux, the GUI needs the system libX11 (the CLI works without it).",
 "navUse": "How to use",
 "navLimits": "Limits",
 "navLicense": "License",
@@ -816,7 +819,7 @@ const textos = {
 "buildLinText": "Produces <code>dist/cue2chd-&lt;version&gt;-linux-&lt;architecture&gt;.elf</code>, copies the official PNG icons to <code>dist/icones/</code> and checks with <code>ldd</code>. Running on Linux x86_64, if the <code>aarch64-unknown-linux-gnu</code> target, the cross linker and the arm64 libX11 are available, it also produces the ARM64 <code>.elf</code>; if any is missing, it says what to install without breaking the native build (the reverse path works too). The .elf uses only system libraries (direct: libc and libX11):",
 "ariaCodeLin": "Commands to build and open CUE2CHD on Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<version>-linux-x86_64.elf\n./dist/cue2chd-<version>-linux-x86_64.elf ajuda",
-"buildMacText": "Produces <code>dist/CUE2CHD-&lt;version&gt;-macos-&lt;architecture&gt;.dmg</code> with <code>CUE2CHD.app</code> inside, plus the loose executable for the CLI; checked with <code>otool -L</code>. Unsigned and unnotarized — the DMG is created with macOS’s own <code>hdiutil</code>. Or install via Homebrew (own tap, builds from the release source): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Building it yourself:",
+"buildMacText": "Produces <code>dist/CUE2CHD-&lt;version&gt;-macos-&lt;architecture&gt;.dmg</code> with <code>CUE2CHD.app</code> inside, plus the loose executable for the CLI; checked with <code>otool -L</code>. Unsigned and unnotarized — the DMG is created with macOS’s own <code>hdiutil</code>. Or install via Homebrew — works on macOS and Linux (own tap, builds from the release source, tag v1.4.1; build-time dependencies only, zero-dependency product): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Building it yourself:",
 "ariaCodeMac": "Commands to build and open CUE2CHD on macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<version>-macos-arm64.dmg\n./dist/cue2chd-<version>-macos-arm64 ajuda",
 "buildOtherTitle": "Other systems (CLI version)",
@@ -880,6 +883,7 @@ const textos = {
 "dlButton": "Descargar en las releases de GitHub",
 "dlNote1": "Los paquetes listos cubren <strong>Windows y Linux</strong>. En los demás sistemas, compila desde el código fuente — la sección <a href=\"#compilar\">Cómo compilar</a> muestra el camino de cada uno.",
 "dlNote2": "Comprueba el SHA-256 del archivo descargado con el archivo SHA256SUMS publicado junto a la release.",
+"dlNote3": "<strong>macOS y Linux con Homebrew</strong> (tap propio): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. La fórmula descarga el código fuente de la release (etiqueta <code>v1.4.1</code>), comprueba su SHA-256 y compila en tu máquina: las dependencias que instala Homebrew son de compilación (Rust y herramientas de build); el producto sigue sin dependencias. En Linux, la GUI necesita la libX11 del sistema (la CLI funciona sin ella).",
 "navUse": "Cómo usar",
 "navLimits": "Límites",
 "navLicense": "Licencia",
@@ -963,7 +967,7 @@ const textos = {
 "buildLinText": "Genera <code>dist/cue2chd-&lt;versión&gt;-linux-&lt;arquitectura&gt;.elf</code>, copia los iconos PNG oficiales a <code>dist/icones/</code> y comprueba con <code>ldd</code>. En Linux x86_64, si están disponibles el objetivo <code>aarch64-unknown-linux-gnu</code>, el enlazador cruzado y la libX11 arm64, genera también el <code>.elf</code> ARM64; si falta algo, avisa qué instalar sin romper el nativo (el camino inverso también funciona). El .elf usa solo bibliotecas del sistema (directas: libc y libX11):",
 "ariaCodeLin": "Comandos para compilar y abrir CUE2CHD en Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<versión>-linux-x86_64.elf\n./dist/cue2chd-<versión>-linux-x86_64.elf ajuda",
-"buildMacText": "Genera <code>dist/CUE2CHD-&lt;versión&gt;-macos-&lt;arquitectura&gt;.dmg</code> con <code>CUE2CHD.app</code> dentro, más el ejecutable suelto para la CLI; comprueba con <code>otool -L</code>. Sin firma ni notarización: el DMG se crea con el <code>hdiutil</code> del propio macOS. O instala con Homebrew (tap propio, compila desde el código fuente de la release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilándolo tú mismo:",
+"buildMacText": "Genera <code>dist/CUE2CHD-&lt;versión&gt;-macos-&lt;arquitectura&gt;.dmg</code> con <code>CUE2CHD.app</code> dentro, más el ejecutable suelto para la CLI; comprueba con <code>otool -L</code>. Sin firma ni notarización: el DMG se crea con el <code>hdiutil</code> del propio macOS. O instala con Homebrew: funciona en macOS y Linux (tap propio, compila desde el código fuente de la release, etiqueta v1.4.1; dependencias solo de compilación, producto sin dependencias): <code>brew tap devv-gabriel/tap &amp;&amp; brew trust devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilándolo tú mismo:",
 "ariaCodeMac": "Comandos para compilar y abrir CUE2CHD en macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<versión>-macos-arm64.dmg\n./dist/cue2chd-<versión>-macos-arm64 ajuda",
 "buildOtherTitle": "Otros sistemas (versión CLI)",

@@ -48,9 +48,11 @@ compilar nada:
 Executável único com ícone oficial: sem argumentos abre a janela; com
 comandos, é a CLI. Sem instalador e sem runtime para instalar. No Linux,
 se o sistema pedir, marque o arquivo como executável antes de abrir.
-Os pacotes prontos cobrem **Windows e Linux**; nos demais sistemas,
-compile a partir do código-fonte (seção abaixo). Confira o SHA-256 do
-arquivo baixado com o publicado junto da release.
+Os pacotes prontos cobrem **Windows e Linux**. No **macOS e no Linux**
+também dá para instalar pelo **Homebrew** (tap próprio, seção abaixo),
+que compila do código-fonte da release na sua máquina. Nos demais
+sistemas, compile a partir do código-fonte (seção abaixo). Confira o
+SHA-256 do arquivo baixado com o publicado junto da release.
 
 Site do projeto (português, inglês e espanhol):
 https://devv-gabriel.github.io/CUE2CHD/
@@ -236,7 +238,10 @@ ferramenta de manutenção; o programa continua zero dependência). Pode ser
 chamado de qualquer pasta e recusa arte original de tamanho diferente
 do calibrado, em vez de recortar no lugar errado.
 
-## macOS via Homebrew (tap próprio)
+## macOS e Linux via Homebrew (tap próprio)
+
+O Homebrew funciona no **macOS e no Linux** (Linuxbrew). Nos dois, a
+instalação é a mesma:
 
 ```bash
 brew tap devv-gabriel/tap
@@ -246,10 +251,19 @@ brew install cue2chd
 
 O passo `brew trust` é a proteção do Homebrew contra taps de terceiros:
 confirme que o tap é o oficial (`devv-gabriel/tap`) antes de confiar.
-A fórmula `cue2chd.rb` (repositório `homebrew-tap`) compila do
-código-fonte da release, conferindo o SHA-256, e instala o executável
-único com GUI Cocoa/AppKit + CLI. Sem assinatura/notarização da Apple:
-o Homebrew compila na sua máquina, então não há quarentena de download.
+A fórmula `cue2chd.rb` (repositório `homebrew-tap`) baixa o código-fonte
+da release (tag `v1.4.1`:
+`https://github.com/devv-gabriel/CUE2CHD/releases/download/v1.4.1/cue2chd-1.4.1-codigo-fonte.zip`),
+confere o SHA-256, **compila na sua máquina** e instala o executável
+único com GUI nativa (Cocoa/AppKit no macOS, X11 no Linux) + CLI.
+
+Por compilar do código-fonte, o Homebrew instala várias dependências —
+são dependências **de compilação** (Rust e ferramentas de build), não
+do produto: o CUE2CHD continua **zero dependências externas**. Quem não
+quer compilar nada baixa o executável pronto da release. No Linux, a
+GUI precisa da **libX11** do sistema (a CLI funciona sem ela); no macOS
+não há assinatura/notarização da Apple, mas como o Homebrew compila na
+sua máquina, não há quarentena de download.
 
 ## Opções experimentais (desde a 1.4.0) — o estável continua sendo o padrão
 
