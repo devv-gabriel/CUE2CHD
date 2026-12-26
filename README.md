@@ -240,9 +240,12 @@ do calibrado, em vez de recortar no lugar errado.
 
 ```bash
 brew tap devv-gabriel/tap
+brew trust devv-gabriel/tap
 brew install cue2chd
 ```
 
+O passo `brew trust` é a proteção do Homebrew contra taps de terceiros:
+confirme que o tap é o oficial (`devv-gabriel/tap`) antes de confiar.
 A fórmula `cue2chd.rb` (repositório `homebrew-tap`) compila do
 código-fonte da release, conferindo o SHA-256, e instala o executável
 único com GUI Cocoa/AppKit + CLI. Sem assinatura/notarização da Apple:
