@@ -18,8 +18,9 @@
 
 use crate::deflate;
 use crate::disco::{
-    caminho_parcial, concluir_parcial, mesmo_arquivo, recusar_saida_sobre_entrada, validar_disco,
-    Disco, LeitorQuadros, Resultado, Trilha, BYTES_QUADRO, BYTES_SETOR,
+    concluir_parcial, criar_parcial, mesmo_arquivo, recusar_saida_sobre_entrada, texto_seguro,
+    validar_disco, Disco, LeitorQuadros, ModoSubcanal, Resultado, Trilha, BYTES_QUADRO,
+    BYTES_SETOR, MAXIMO_QUADROS_DISCO,
 };
 use crate::hash::{crc16_ccitt, crc16_ccitt_parcial, hex, sha1, Md5, Sha1};
 use std::collections::HashSet;
@@ -36,6 +37,12 @@ const TAMANHO_CABECALHO: u64 = 124;
 const MAXIMO_HUNKS: u64 = 2_000_000;
 const MAXIMO_BYTES_HUNK: u32 = 16 * 1024 * 1024;
 const MAXIMO_METADADOS: usize = 10_000;
+/// Teto do total de bytes de metadados guardados: a cadeia pode
+/// apontar para dentro dos próprios dados (metadados sobrepostos),
+/// e um arquivo de 2 MB com 10 mil metadados de ~2 MB cada fazia o
+/// programa tentar guardar ~20 GB e abortar por falta de memória.
+/// Metadado de CD tem dezenas de bytes; 32 MiB é folga de sobra.
+const MAXIMO_BYTES_METADADOS: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Compressao {
@@ -52,11 +59,17 @@ pub struct RelatorioChd {
     pub md5_bruto: String,
 }
 
-fn metadado_trilha(trilha: &Trilha) -> Vec<u8> {
-    let subtipo = if trilha.tem_subcanal() {
-        "RW_RAW"
-    } else {
-        "NONE"
+fn metadado_trilha_modo(trilha: &Trilha, modo: ModoSubcanal) -> Vec<u8> {
+    let subtipo = match modo {
+        ModoSubcanal::Gerar => "RW_RAW",
+        ModoSubcanal::Descartar => "NONE",
+        ModoSubcanal::Preservar => {
+            if trilha.tem_subcanal() {
+                "RW_RAW"
+            } else {
+                "NONE"
+            }
+        }
     };
     // PGTYPE com V = pregap físico gravado; sem V = pregap virtual.
     // Igual ao chdman: pregap virtual fica PGTYPE:MODE1 (sem o V, é ignorado).
@@ -151,13 +164,31 @@ pub fn escrever_chd(
     compressao: Compressao,
     progresso: &mut dyn FnMut(u64, u64),
 ) -> Resultado<RelatorioChd> {
+    escrever_chd_com_opcoes(
+        disco,
+        destino,
+        compressao,
+        ModoSubcanal::Preservar,
+        progresso,
+    )
+}
+
+/// Escrita com modo de subcanal explícito. `Preservar` é o estável;
+/// `Gerar`/`Descartar` são experimentais e só entram por aqui.
+pub fn escrever_chd_com_opcoes(
+    disco: &Disco,
+    destino: &Path,
+    compressao: Compressao,
+    modo_subcanal: ModoSubcanal,
+    progresso: &mut dyn FnMut(u64, u64),
+) -> Resultado<RelatorioChd> {
     validar_disco(disco)?;
     recusar_saida_sobre_entrada(disco, destino)?;
     // Grava em arquivo parcial e só renomeia no fim: erro no meio não
     // deixa CHD parcial com cara de pronto nem destrói o que já havia
     // (antes, o destino era truncado antes mesmo de abrir o BIN).
-    let parcial = caminho_parcial(destino)?;
-    match escrever_chd_para(disco, &parcial, compressao, progresso) {
+    let (parcial, arquivo_parcial) = criar_parcial(destino)?;
+    match escrever_chd_para(disco, arquivo_parcial, compressao, modo_subcanal, progresso) {
         Ok(relatorio) => {
             concluir_parcial(&parcial, destino)?;
             Ok(relatorio)
@@ -171,8 +202,9 @@ pub fn escrever_chd(
 
 fn escrever_chd_para(
     disco: &Disco,
-    destino: &Path,
+    mut arquivo: File,
     compressao: Compressao,
+    modo_subcanal: ModoSubcanal,
     progresso: &mut dyn FnMut(u64, u64),
 ) -> Resultado<RelatorioChd> {
     let total_quadros = disco.total_quadros();
@@ -185,13 +217,15 @@ fn escrever_chd_para(
     let bytes_logicos = total_quadros
         .checked_mul(BYTES_QUADRO as u64)
         .ok_or("disco grande demais")?;
-    let metadados: Vec<Vec<u8>> = disco.trilhas.iter().map(metadado_trilha).collect();
+    let metadados: Vec<Vec<u8>> = disco
+        .trilhas
+        .iter()
+        .map(|t| metadado_trilha_modo(t, modo_subcanal))
+        .collect();
 
-    // Abre os BINs antes de criar a saída: se a fonte sumiu ou truncou,
-    // nada é criado nem truncado.
-    let mut leitor = LeitorQuadros::novo(disco.clone())?;
-    let mut arquivo = File::create(destino)
-        .map_err(|e| format!("não consegui criar '{}': {e}", destino.display()))?;
+    // Abre os BINs antes de gravar: se a fonte sumiu ou truncou, o
+    // parcial vazio é apagado por quem chama e o destino fica intacto.
+    let mut leitor = LeitorQuadros::novo_com_subcanal(disco.clone(), modo_subcanal)?;
     arquivo
         .write_all(&[0u8; TAMANHO_CABECALHO as usize])
         .map_err(|e| format!("erro de escrita no CHD: {e}"))?;
@@ -390,29 +424,87 @@ fn comprimir_hunk_cd(hunk: &[u8]) -> Vec<u8> {
     bloco
 }
 
-fn descomprimir_hunk_cd(bloco: &[u8], quadros: usize) -> Resultado<Vec<u8>> {
-    let bytes_mapa = quadros.div_ceil(8);
-    if bloco.len() < bytes_mapa + 2 {
-        return Err("hunk cdzl curto demais".to_string());
+/// Reconstrói sync + ECC de um setor MODE1/MODE2 forma 1 cujos
+/// bytes foram zerados por outra ferramenta (bitmap ECC do hunk).
+/// Paridade P/Q de Reed-Solomon do ECMA-130 sobre GF(2^8)/0x11d;
+/// no MODE2 o cabeçalho entra zerado no cálculo e é restaurado.
+fn reconstruir_sync_ecc(setor: &mut [u8]) {
+    if setor.len() < BYTES_SETOR {
+        return;
     }
-    if bloco[..bytes_mapa].iter().any(|&b| b != 0) {
-        return Err(
-            "hunk cdzl com sync/ECC removido (gerado por outra ferramenta): verificação deste arquivo não é suportada aqui"
-                .to_string(),
-        );
+    setor[0] = 0;
+    for b in &mut setor[1..11] {
+        *b = 0xff;
     }
-    let comprimento_setores =
-        u16::from_be_bytes([bloco[bytes_mapa], bloco[bytes_mapa + 1]]) as usize;
-    let inicio = bytes_mapa + 2;
-    if inicio + comprimento_setores > bloco.len() {
-        return Err("hunk cdzl com comprimento de setores inválido".to_string());
+    setor[11] = 0;
+    // Tabelas GF(2^8) com polinômio primitivo 0x11d.
+    let mut exp = [0u8; 512];
+    let mut log = [0u8; 256];
+    let mut valor: u16 = 1;
+    for (i, entrada) in exp.iter_mut().take(255).enumerate() {
+        *entrada = valor as u8;
+        log[valor as usize] = i as u8;
+        valor <<= 1;
+        if valor & 0x100 != 0 {
+            valor ^= 0x11d;
+        }
     }
-    let setores = deflate::descomprimir(
-        &bloco[inicio..inicio + comprimento_setores],
-        Some(quadros * BYTES_SETOR),
-    )?;
-    let subcanal =
-        deflate::descomprimir(&bloco[inicio + comprimento_setores..], Some(quadros * 96))?;
+    for i in 255..512 {
+        exp[i] = exp[i - 255];
+    }
+    let modo2 = setor[15] == 2;
+    let mut cabecalho = [0u8; 4];
+    cabecalho.copy_from_slice(&setor[12..16]);
+    if modo2 {
+        setor[12..16].copy_from_slice(&[0, 0, 0, 0]);
+    }
+    // Paridade Reed-Solomon de duas síndromes (raízes 1 e alfa):
+    // p ^ q = XOR dos dados; alfa*p ^ q = soma ponderada. Validado
+    // contra o chdman 0.264 regenerando setores com bitmap ECC.
+    let multiplicar = |x: u8, y: u8| -> u8 {
+        if x == 0 || y == 0 {
+            0
+        } else {
+            exp[log[x as usize] as usize + log[y as usize] as usize]
+        }
+    };
+    for (majors, minors, mult_major, inc_minor, destino) in [
+        (86usize, 24usize, 2usize, 86usize, 0x81cusize),
+        (52, 43, 86, 88, 0x8c8),
+    ] {
+        let tamanho = majors * minors;
+        for i in 0..majors {
+            let mut indice = (i >> 1) * mult_major + (i & 1);
+            let mut soma: u8 = 0;
+            let mut ponderada: u8 = 0;
+            for j in 0..minors {
+                let temp = setor[12 + indice];
+                indice += inc_minor;
+                if indice >= tamanho {
+                    indice -= tamanho;
+                }
+                soma ^= temp;
+                // Peso alfa^(minors+1-j) da segunda síndrome.
+                ponderada ^= multiplicar(exp[minors + 1 - j], temp);
+            }
+            // p = (soma ^ ponderada) / (alfa ^ 1); q = soma ^ p.
+            let numerador = soma ^ ponderada;
+            let p = if numerador == 0 {
+                0
+            } else {
+                exp[(log[numerador as usize] as usize + 255 - log[(exp[1] ^ 1) as usize] as usize)
+                    % 255]
+            };
+            setor[destino + i] = p;
+            setor[destino + i + majors] = soma ^ p;
+        }
+    }
+    if modo2 {
+        setor[12..16].copy_from_slice(&cabecalho);
+    }
+}
+
+fn montar_hunk(setores: &[u8], subcanal: &[u8], quadros: usize) -> Vec<u8> {
     let mut hunk = vec![0u8; quadros * BYTES_QUADRO];
     for q in 0..quadros {
         hunk[q * BYTES_QUADRO..q * BYTES_QUADRO + BYTES_SETOR]
@@ -420,7 +512,99 @@ fn descomprimir_hunk_cd(bloco: &[u8], quadros: usize) -> Resultado<Vec<u8>> {
         hunk[q * BYTES_QUADRO + BYTES_SETOR..(q + 1) * BYTES_QUADRO]
             .copy_from_slice(&subcanal[q * 96..(q + 1) * 96]);
     }
-    Ok(hunk)
+    hunk
+}
+
+/// Hunk CD comprimido. `cdzl` (estável): bitmap ECC + comprimento +
+/// DEFLATE(setores) + DEFLATE(subcanal). `cdlz`/`cdfl` e bitmap ECC
+/// com sync/ECC removido são leitura experimental e exigem
+/// `experimental` ligado — sem ele, recusa com motivo.
+fn descomprimir_hunk_cd(
+    bloco: &[u8],
+    quadros: usize,
+    codec: &str,
+    experimental: bool,
+) -> Resultado<Vec<u8>> {
+    if codec == "cdfl" {
+        if !experimental {
+            return Err(
+                "CHD cdfl (CD FLAC): leitura experimental desligada (ligue a opção experimental de leitura de CHD)"
+                    .to_string(),
+            );
+        }
+        // Sem bitmap nem comprimento: frames FLAC crus e depois o
+        // subcanal em DEFLATE cru. Amostras FLAC são o setor com os
+        // bytes de cada amostra trocados.
+        let amostras_por_canal = quadros * crate::audio::AMOSTRAS_POR_QUADRO;
+        let (amostras, consumidos) =
+            crate::flac::decodificar_quadros_crus(bloco, amostras_por_canal)?;
+        if amostras.len() != amostras_por_canal * 2 {
+            return Err(format!(
+                "hunk cdfl produziu {} amostras, esperado {}",
+                amostras.len(),
+                amostras_por_canal * 2
+            ));
+        }
+        let mut setores = vec![0u8; quadros * BYTES_SETOR];
+        for (i, amostra) in amostras.iter().enumerate() {
+            setores[i * 2..i * 2 + 2].copy_from_slice(&amostra.to_be_bytes());
+        }
+        let subcanal = deflate::descomprimir(&bloco[consumidos..], Some(quadros * 96))?;
+        return Ok(montar_hunk(&setores, &subcanal, quadros));
+    }
+    let bytes_mapa = quadros.div_ceil(8);
+    if bloco.len() < bytes_mapa + 2 {
+        return Err(format!("hunk {codec} curto demais"));
+    }
+    let bitmap = &bloco[..bytes_mapa];
+    let tem_removido = bitmap.iter().any(|&b| b != 0);
+    if tem_removido && !experimental {
+        return Err(
+            "hunk com sync/ECC removido (gerado por outra ferramenta): reconstrução experimental desligada (ligue a opção experimental de leitura de CHD)"
+                .to_string(),
+        );
+    }
+    let comprimento_setores =
+        u16::from_be_bytes([bloco[bytes_mapa], bloco[bytes_mapa + 1]]) as usize;
+    let inicio = bytes_mapa + 2;
+    if inicio + comprimento_setores > bloco.len() {
+        return Err(format!("hunk {codec} com comprimento de setores inválido"));
+    }
+    let fluxo_setores = &bloco[inicio..inicio + comprimento_setores];
+    let mut setores = match codec {
+        "cdzl" => deflate::descomprimir(fluxo_setores, Some(quadros * BYTES_SETOR))?,
+        "cdlz" => {
+            if !experimental {
+                return Err(
+                    "CHD cdlz (CD LZMA): leitura experimental desligada (ligue a opção experimental de leitura de CHD)"
+                        .to_string(),
+                );
+            }
+            crate::lzma::descomprimir_lzma_parametros(
+                fluxo_setores,
+                3,
+                0,
+                2,
+                1 << 26,
+                quadros * BYTES_SETOR,
+            )?
+        }
+        outro => {
+            return Err(format!(
+                "codec CD '{outro}' não suportado para leitura aqui"
+            ))
+        }
+    };
+    if tem_removido {
+        for q in 0..quadros {
+            if bitmap[q / 8] & (1 << (q % 8)) != 0 {
+                reconstruir_sync_ecc(&mut setores[q * BYTES_SETOR..(q + 1) * BYTES_SETOR]);
+            }
+        }
+    }
+    let subcanal =
+        deflate::descomprimir(&bloco[inicio + comprimento_setores..], Some(quadros * 96))?;
+    Ok(montar_hunk(&setores, &subcanal, quadros))
 }
 
 fn codificar_mapa(entradas: &[EntradaMapa]) -> Vec<u8> {
@@ -513,17 +697,18 @@ fn ler_u64(dados: &[u8], posicao: usize) -> u64 {
 }
 
 fn ler_chd(caminho: &Path) -> Resultado<(File, ChdLido)> {
-    let mut arquivo = File::open(caminho)
+    // Arquivo comum conferido ANTES de abrir: `verificar` num FIFO
+    // travava o processo esperando quem escrevesse nele.
+    let meta = std::fs::metadata(caminho)
         .map_err(|e| format!("não consegui abrir '{}': {e}", caminho.display()))?;
-    let meta = arquivo
-        .metadata()
-        .map_err(|e| format!("não consegui ler '{}': {e}", caminho.display()))?;
     if !meta.is_file() {
         return Err(format!(
             "'{}' não é um arquivo comum (é pasta ou dispositivo?)",
             caminho.display()
         ));
     }
+    let mut arquivo = File::open(caminho)
+        .map_err(|e| format!("não consegui abrir '{}': {e}", caminho.display()))?;
     let tamanho_arquivo = meta.len();
     let mut cabecalho = [0u8; TAMANHO_CABECALHO as usize];
     arquivo.read_exact(&mut cabecalho).map_err(|_| {
@@ -549,7 +734,9 @@ fn ler_chd(caminho: &Path) -> Resultado<(File, ChdLido)> {
     for i in 0..4 {
         let tag = &cabecalho[16 + i * 4..20 + i * 4];
         if tag != [0, 0, 0, 0] {
-            codecs_posicao[i] = String::from_utf8_lossy(tag).into_owned();
+            // Sanitizado: codec com ESC no cabeçalho injetava ANSI no
+            // terminal via info-chd e mensagens de erro.
+            codecs_posicao[i] = texto_seguro(&String::from_utf8_lossy(tag));
         }
     }
     let sem_compressao = codecs_posicao.iter().all(|c| c.is_empty());
@@ -585,10 +772,19 @@ fn ler_chd(caminho: &Path) -> Resultado<(File, ChdLido)> {
             "unidade de {bytes_unidade} bytes não divide o hunk de {bytes_hunk} bytes no cabeçalho CHD (arquivo corrompido)"
         ));
     }
-    if codecs_posicao.iter().any(|c| c == "cdzl") && bytes_unidade as usize != BYTES_QUADRO {
+    if codecs_posicao
+        .iter()
+        .any(|c| matches!(c.as_str(), "cdzl" | "cdlz" | "cdfl"))
+        && bytes_unidade as usize != BYTES_QUADRO
+    {
         return Err(format!(
-            "CHD cdzl com unidade de {bytes_unidade} bytes, esperado {BYTES_QUADRO} (quadro de CD)"
+            "CHD de CD com unidade de {bytes_unidade} bytes, esperado {BYTES_QUADRO} (quadro de CD)"
         ));
+    }
+    if bytes_logicos == 0 {
+        // CHD sem compressão com lógico zerado "verificava" com
+        // sucesso (0 hunks, sem hashes para conferir).
+        return Err("CHD com tamanho lógico zerado no cabeçalho: arquivo corrompido".to_string());
     }
     let total_hunks = bytes_logicos.div_ceil(bytes_hunk as u64);
     if total_hunks > MAXIMO_HUNKS {
@@ -607,6 +803,7 @@ fn ler_chd(caminho: &Path) -> Resultado<(File, ChdLido)> {
     // comprimento além do arquivo (alocação antes da leitura).
     let mut metadados_texto: Vec<String> = Vec::new();
     let mut metadados: Vec<Metadado> = Vec::new();
+    let mut bytes_metadados: usize = 0;
     let mut visitados: HashSet<u64> = HashSet::new();
     let mut posicao = deslocamento_metadados;
     while posicao != 0 {
@@ -640,14 +837,38 @@ fn ler_chd(caminho: &Path) -> Resultado<(File, ChdLido)> {
                 "metadado do CHD declara {comprimento} bytes no byte {posicao}, além do fim do arquivo ({tamanho_arquivo} bytes): arquivo truncado ou corrompido"
             ));
         }
+        // Teto do total guardado, conferido antes de alocar: a cadeia
+        // pode sobrepor metadados e multiplicar a memória (ver
+        // MAXIMO_BYTES_METADADOS).
+        bytes_metadados = bytes_metadados
+            .checked_add(comprimento)
+            .ok_or_else(|| "metadados do CHD grandes demais: arquivo corrompido".to_string())?;
+        if bytes_metadados > MAXIMO_BYTES_METADADOS {
+            return Err(format!(
+                "metadados do CHD somam mais de {MAXIMO_BYTES_METADADOS} bytes: arquivo corrompido"
+            ));
+        }
         let mut dados = vec![0u8; comprimento];
         arquivo
             .read_exact(&mut dados)
             .map_err(|e| format!("erro de leitura nos metadados do CHD: {e}"))?;
+        // Texto para exibição sem caracteres de controle e truncado:
+        // metadado malformado com ESC injetava sequência ANSI no
+        // terminal de quem roda info-chd (a tag também), e metadado
+        // gigante inundava a tela. Os dados crus seguem intactos.
+        let mut texto_exibicao: String = String::from_utf8_lossy(&dados)
+            .trim_end_matches('\0')
+            .chars()
+            .take(512)
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect();
+        if dados.len() > 512 {
+            texto_exibicao.push_str(&format!("… ({} bytes)", dados.len()));
+        }
         metadados_texto.push(format!(
             "{} {}",
-            String::from_utf8_lossy(&cab[0..4]),
-            String::from_utf8_lossy(&dados).trim_end_matches('\0')
+            texto_seguro(&String::from_utf8_lossy(&cab[0..4])),
+            texto_exibicao
         ));
         metadados.push(Metadado {
             tag: [cab[0], cab[1], cab[2], cab[3]],
@@ -820,8 +1041,24 @@ fn decodificar_mapa(
             indice += 1;
         }
     }
-    // Códigos canônicos do CHD: do comprimento maior para o menor.
+    // Comprimentos sobrescritos (Kraft > 1) nunca são válidos: os
+    // códigos canônicos colidiriam e o tipo lido sairia errado em
+    // silêncio (o CRC do mapa só confere no fim, sobre o já lido).
     let maximo = *comprimentos.iter().max().unwrap_or(&0);
+    if maximo > 0 {
+        let soma: u64 = comprimentos
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| 1u64 << (maximo - c))
+            .sum();
+        if soma > (1u64 << maximo) {
+            return Err(
+                "comprimentos de Huffman sobrescritos no mapa do CHD: arquivo corrompido"
+                    .to_string(),
+            );
+        }
+    }
+    // Códigos canônicos do CHD: do comprimento maior para o menor.
     let mut codigos = [0u32; 16];
     let mut codigo_atual = 0u32;
     for comprimento in (1..=maximo).rev() {
@@ -955,7 +1192,12 @@ fn decodificar_mapa(
     Ok(entradas)
 }
 
-fn ler_hunk(arquivo: &mut File, chd: &ChdLido, indice: usize) -> Resultado<Vec<u8>> {
+fn ler_hunk(
+    arquivo: &mut File,
+    chd: &ChdLido,
+    indice: usize,
+    experimental: bool,
+) -> Resultado<Vec<u8>> {
     // Autorreferências (tipo 5) resolvidas em laço com limite de
     // passos: a versão recursiva estourava a pilha num ciclo
     // (hunk apontando para si mesmo) e indexava fora do vetor num
@@ -986,6 +1228,22 @@ fn ler_hunk(arquivo: &mut File, chd: &ChdLido, indice: usize) -> Resultado<Vec<u
         // Mapa sem compressão com deslocamento 0 = hunk de zeros.
         return Ok(vec![0u8; chd.info.bytes_hunk as usize]);
     }
+    // Teto plausível do bloco antes de alocar: um hunk comprimido
+    // nunca passa muito do tamanho descomprimido, e o gravado sem
+    // compressão tem exatamente esse tamanho. Sem isto, um mapa
+    // forjado declarando 3 GB num arquivo esparso desse tamanho
+    // abortava o processo na alocação, sem erro legível.
+    let teto_bloco = if entrada.tipo == 4 {
+        chd.info.bytes_hunk as u64
+    } else {
+        chd.info.bytes_hunk as u64 * 2 + 65_536
+    };
+    if entrada.comprimento as u64 > teto_bloco {
+        return Err(format!(
+            "hunk {atual} declara bloco de {} bytes para um hunk de {} bytes: arquivo corrompido",
+            entrada.comprimento, chd.info.bytes_hunk
+        ));
+    }
     // Confere o bloco contra o tamanho do arquivo antes de alocar:
     // comprimento corrompido não vira alocação gigante.
     if entrada
@@ -1014,11 +1272,20 @@ fn ler_hunk(arquivo: &mut File, chd: &ChdLido, indice: usize) -> Resultado<Vec<u
             .map(|s| s.as_str())
             .unwrap_or("");
         match codec {
-            "cdzl" => {
+            "cdzl" | "cdlz" | "cdfl" => {
                 let quadros = chd.info.bytes_hunk as usize / BYTES_QUADRO;
-                descomprimir_hunk_cd(&bloco, quadros)?
+                descomprimir_hunk_cd(&bloco, quadros, codec, experimental)?
             }
             "zlib" => deflate::descomprimir(&bloco, Some(chd.info.bytes_hunk as usize))?,
+            "lzma" => {
+                if !experimental {
+                    return Err(
+                        "CHD lzma: leitura experimental desligada (ligue a opção experimental de leitura de CHD)"
+                            .to_string(),
+                    );
+                }
+                crate::lzma::descomprimir_lzma_parametros(&bloco, 3, 0, 2, 1 << 26, chd.info.bytes_hunk as usize)?
+            }
             "" => {
                 return Err(format!(
                     "hunk {atual} usa o codec {}, mas essa posição do cabeçalho está vazia: arquivo corrompido",
@@ -1027,7 +1294,7 @@ fn ler_hunk(arquivo: &mut File, chd: &ChdLido, indice: usize) -> Resultado<Vec<u
             }
             outro => {
                 return Err(format!(
-                    "codec '{outro}' não suportado para leitura aqui (só cdzl/zlib/sem compressão)"
+                    "codec '{outro}' não suportado para leitura aqui (estável: cdzl/zlib/sem compressão; experimental: cdlz/cdfl/lzma)"
                 ))
             }
         }
@@ -1063,13 +1330,22 @@ pub fn verificar(
     caminho: &Path,
     progresso: &mut dyn FnMut(u64, u64),
 ) -> Resultado<RelatorioVerificacao> {
+    verificar_com_opcoes(caminho, false, progresso)
+}
+
+/// `experimental`: aceita cdlz/cdfl/lzma e reconstrução sync/ECC.
+pub fn verificar_com_opcoes(
+    caminho: &Path,
+    experimental: bool,
+    progresso: &mut dyn FnMut(u64, u64),
+) -> Resultado<RelatorioVerificacao> {
     let (mut arquivo, chd) = ler_chd(caminho)?;
     let total = chd.entradas.len() as u64;
     let mut sha = Sha1::novo();
     let mut md5 = Md5::novo();
     let mut restantes = chd.info.bytes_logicos;
     for indice in 0..chd.entradas.len() {
-        let hunk = ler_hunk(&mut arquivo, &chd, indice)?;
+        let hunk = ler_hunk(&mut arquivo, &chd, indice, experimental)?;
         let validos = restantes.min(hunk.len() as u64) as usize;
         sha.atualizar(&hunk[..validos]);
         md5.atualizar(&hunk[..validos]);
@@ -1112,6 +1388,14 @@ pub fn verificar(
 
 /// Extrai de volta para CUE/BIN (um BIN único), para conferir a ida e volta.
 pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<String>> {
+    extrair_cue_bin_com_opcoes(caminho_chd, caminho_cue, false)
+}
+
+pub fn extrair_cue_bin_com_opcoes(
+    caminho_chd: &Path,
+    caminho_cue: &Path,
+    experimental: bool,
+) -> Resultado<Vec<String>> {
     let nome_bin = caminho_cue.with_extension("bin");
     if mesmo_arquivo(caminho_cue, caminho_chd) || mesmo_arquivo(&nome_bin, caminho_chd) {
         return Err(format!(
@@ -1130,9 +1414,16 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
         .ok_or_else(|| format!("caminho de saída inválido: '{}'", caminho_cue.display()))?
         .to_string_lossy()
         .into_owned();
-    if nome_arquivo_bin.contains('"') || nome_arquivo_bin.contains('\n') {
+    // Aspas/controle quebram a folha (e ESC injetava ANSI quando o
+    // CUE gerado era exibido); barra invertida o leitor de CUE troca
+    // por "/" e a volta não encontrava o BIN.
+    if nome_arquivo_bin.contains('"')
+        || nome_arquivo_bin.contains('\\')
+        || nome_arquivo_bin.chars().any(|c| c.is_control())
+    {
         return Err(format!(
-            "nome de arquivo '{nome_arquivo_bin}' não cabe numa folha CUE (aspas ou quebra de linha)"
+            "nome de arquivo '{}' não cabe numa folha CUE (aspas, barra invertida ou caractere de controle)",
+            texto_seguro(&nome_arquivo_bin)
         ));
     }
     let (mut arquivo, chd) = ler_chd(caminho_chd)?;
@@ -1143,7 +1434,16 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
         ));
     }
     let quadros_por_hunk = chd.info.bytes_hunk as usize / BYTES_QUADRO;
-    let quadros_disponiveis = (chd.entradas.len() as u64).saturating_mul(quadros_por_hunk as u64);
+    // O limite é o tamanho lógico declarado, não o que os hunks
+    // alcançam: lógico de 8 quadros e pouco com metadado de 12
+    // fazia a extração escrever quadros além do disco declarado.
+    if chd.info.bytes_logicos % BYTES_QUADRO as u64 != 0 {
+        return Err(format!(
+            "CHD com {} bytes lógicos, que não é múltiplo do quadro de CD ({BYTES_QUADRO}): arquivo corrompido",
+            chd.info.bytes_logicos
+        ));
+    }
+    let quadros_disponiveis = chd.info.bytes_logicos / BYTES_QUADRO as u64;
 
     // Interpreta e valida os metadados de trilha ANTES de criar
     // qualquer saída. Antes, campo ausente virava 0 em silêncio e um
@@ -1166,34 +1466,36 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
         let texto = String::from_utf8_lossy(&metadado.dados)
             .trim_end_matches('\0')
             .to_string();
+        // Para mensagens: ESC no metadado injetava ANSI no terminal.
+        let texto_exibicao = texto_seguro(&texto);
         let campo = |nome: &str| -> Option<String> {
             texto
                 .split_whitespace()
                 .find_map(|parte| parte.strip_prefix(&format!("{nome}:")))
                 .map(|v| v.to_string())
         };
-        let numero_texto =
-            campo("TRACK").ok_or_else(|| format!("metadado de trilha sem TRACK: '{texto}'"))?;
+        let numero_texto = campo("TRACK")
+            .ok_or_else(|| format!("metadado de trilha sem TRACK: '{texto_exibicao}'"))?;
         let numero: u32 = numero_texto
             .parse()
-            .map_err(|_| format!("metadado de trilha com TRACK inválido: '{texto}'"))?;
+            .map_err(|_| format!("metadado de trilha com TRACK inválido: '{texto_exibicao}'"))?;
         let tipo = campo("TYPE")
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| format!("metadado da trilha {numero} sem TYPE: '{texto}'"))?;
+            .ok_or_else(|| format!("metadado da trilha {numero} sem TYPE: '{texto_exibicao}'"))?;
         let quadros_texto = campo("FRAMES")
-            .ok_or_else(|| format!("metadado da trilha {numero} sem FRAMES: '{texto}'"))?;
-        let quadros: u64 = quadros_texto
-            .parse()
-            .map_err(|_| format!("metadado da trilha {numero} com FRAMES inválido: '{texto}'"))?;
+            .ok_or_else(|| format!("metadado da trilha {numero} sem FRAMES: '{texto_exibicao}'"))?;
+        let quadros: u64 = quadros_texto.parse().map_err(|_| {
+            format!("metadado da trilha {numero} com FRAMES inválido: '{texto_exibicao}'")
+        })?;
         let pregap: u64 = match campo("PREGAP") {
             Some(v) => v.parse().map_err(|_| {
-                format!("metadado da trilha {numero} com PREGAP inválido: '{texto}'")
+                format!("metadado da trilha {numero} com PREGAP inválido: '{texto_exibicao}'")
             })?,
             None => 0,
         };
         let postgap: u64 = match campo("POSTGAP") {
             Some(v) => v.parse().map_err(|_| {
-                format!("metadado da trilha {numero} com POSTGAP inválido: '{texto}'")
+                format!("metadado da trilha {numero} com POSTGAP inválido: '{texto_exibicao}'")
             })?,
             None => 0,
         };
@@ -1233,6 +1535,12 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
                 trilha.numero
             ));
         }
+        if trilha.pregap > MAXIMO_QUADROS_DISCO || trilha.postgap > MAXIMO_QUADROS_DISCO {
+            return Err(format!(
+                "trilha {}: pregap de {} e postgap de {} quadros nos metadados: grande demais para um CD, arquivo corrompido",
+                trilha.numero, trilha.pregap, trilha.postgap
+            ));
+        }
         let pregap_fisico = trilha.tipo_pregap.starts_with('V') && trilha.pregap > 0;
         if pregap_fisico && trilha.pregap >= trilha.quadros {
             return Err(format!(
@@ -1247,6 +1555,24 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
     if total_alinhado > quadros_disponiveis {
         return Err(format!(
             "metadados declaram {total_alinhado} quadros de trilha, mas o CHD só tem {quadros_disponiveis} quadros de dados: arquivo corrompido"
+        ));
+    }
+    if total_alinhado != quadros_disponiveis {
+        avisos.push(format!(
+            "metadados somam {total_alinhado} quadros (com alinhamento), mas o tamanho lógico do CHD é de {quadros_disponiveis} quadros: extraindo só as trilhas declaradas"
+        ));
+    }
+
+    // Integridade antes de extrair: o CRC-16 por hunk não pega
+    // reconstrução sync/ECC errada nem CRC ajustado à mão; o SHA-1
+    // do cabeçalho pega. CHD que não confere não vira BIN "bom".
+    // (CHD sem compressão e sem hashes segue aceito, como no
+    // verificar.) Custo: descomprime duas vezes.
+    let relatorio = verificar_com_opcoes(caminho_chd, experimental, &mut |_, _| {})?;
+    if !relatorio.hashes_conferem {
+        return Err(format!(
+            "CHD não confere na verificação ({}): extração recusada para não gerar BIN errado",
+            relatorio.observacao
         ));
     }
 
@@ -1270,7 +1596,12 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
             "MODE2" => ("MODE2/2336", 2336),
             "MODE2_RAW" => ("MODE2/2352", 2352),
             "MODE2_FORM1" => ("MODE2/2048", 2048),
-            outro => return Err(format!("tipo de trilha no CHD não suportado: {outro}")),
+            outro => {
+                return Err(format!(
+                    "tipo de trilha no CHD não suportado: {}",
+                    texto_seguro(outro)
+                ))
+            }
         };
         let tem_subcanal = trilha.subtipo != "NONE" && !trilha.subtipo.is_empty();
         // Subcanal só cabe no BIN junto de setor de 2352 (vira 2448).
@@ -1280,7 +1611,8 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
         if tem_subcanal && !com_subcanal {
             avisos.push(format!(
                 "trilha {}: subcanal ({}) não cabe junto de setor de {bytes_uteis} bytes no CUE/BIN e ficou de fora",
-                trilha.numero, trilha.subtipo
+                trilha.numero,
+                texto_seguro(&trilha.subtipo)
             ));
         }
         let tipo_cue = if com_subcanal {
@@ -1329,11 +1661,15 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
 
     // Grava BIN e CUE em arquivos parciais, lendo hunk a hunk (antes
     // o disco inteiro era carregado na memória), e só renomeia no fim.
-    let parcial_bin = caminho_parcial(&nome_bin)?;
-    let parcial_cue = caminho_parcial(caminho_cue)?;
+    let (parcial_bin, mut bin) = criar_parcial(&nome_bin)?;
+    let (parcial_cue, mut arquivo_cue) = match criar_parcial(caminho_cue) {
+        Ok(par) => par,
+        Err(erro) => {
+            let _ = std::fs::remove_file(&parcial_bin);
+            return Err(erro);
+        }
+    };
     let resultado = (|| -> Resultado<()> {
-        let mut bin = File::create(&parcial_bin)
-            .map_err(|e| format!("não consegui criar '{}': {e}", nome_bin.display()))?;
         let mut hunk_cache: Option<(usize, Vec<u8>)> = None;
         let mut posicao_quadro: u64 = 0;
         for escrita in &escritas {
@@ -1341,7 +1677,10 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
                 let indice_hunk = (posicao_quadro / quadros_por_hunk as u64) as usize;
                 let dentro = (posicao_quadro % quadros_por_hunk as u64) as usize;
                 if hunk_cache.as_ref().map(|(i, _)| *i) != Some(indice_hunk) {
-                    hunk_cache = Some((indice_hunk, ler_hunk(&mut arquivo, &chd, indice_hunk)?));
+                    hunk_cache = Some((
+                        indice_hunk,
+                        ler_hunk(&mut arquivo, &chd, indice_hunk, experimental)?,
+                    ));
                 }
                 let hunk = match hunk_cache.as_ref() {
                     Some((_, hunk)) => hunk,
@@ -1369,8 +1708,13 @@ pub fn extrair_cue_bin(caminho_chd: &Path, caminho_cue: &Path) -> Resultado<Vec<
         bin.flush()
             .map_err(|e| format!("erro de escrita no BIN extraído: {e}"))?;
         drop(bin);
-        std::fs::write(&parcial_cue, &cue)
-            .map_err(|e| format!("não consegui criar '{}': {e}", caminho_cue.display()))?;
+        arquivo_cue
+            .write_all(cue.as_bytes())
+            .map_err(|e| format!("erro de escrita no CUE extraído: {e}"))?;
+        arquivo_cue
+            .flush()
+            .map_err(|e| format!("erro de escrita no CUE extraído: {e}"))?;
+        drop(arquivo_cue);
         Ok(())
     })();
     if let Err(erro) = resultado {

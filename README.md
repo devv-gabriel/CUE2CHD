@@ -20,8 +20,8 @@ Conversor de imagens **CUE/BIN** para **CHD v5** e **ISO 9660**, em Rust puro.
 
 - **Zero dependências externas** — só a biblioteca padrão do Rust. DEFLATE,
   SHA-1, MD5 e CRC são implementados neste projeto.
-- **Qualquer sistema operacional** — mesmo código em todo sistema que o
-  Rust compilar.
+- **Qualquer sistema operacional** — mesmo código em todo sistema com biblioteca padrão que o
+  Rust suportar.
 - **Executável único por plataforma, sem DLL do projeto e sem runtime** —
   GUI e CLI moram no mesmo binário `cue2chd`: sem argumentos abre a GUI
   (Windows/Linux/macOS), com comandos é a CLI. A GUI de cada sistema usa
@@ -157,7 +157,7 @@ arm64 (`sudo dpkg --add-architecture arm64`, `sudo apt update`,
 script gera também `dist/cue2chd-<versão>-linux-arm64.elf` e mostra o
 SHA-256 dos dois; faltando qualquer um, avisa o que instalar sem quebrar
 o nativo. O caminho inverso também funciona num Linux ARM64. O `.elf` usa só
-bibliotecas do sistema (libc e libX11) e roda nas distribuições Linux da
+bibliotecas do sistema (diretas: libc e libX11) e roda nas distribuições Linux da
 mesma arquitetura com glibc igual ou mais nova que a da máquina que
 compilou — para distribuir para sistemas antigos, compile num sistema
 antigo (ou com alvo musl):
@@ -191,7 +191,7 @@ Outros sistemas (versão CLI, sem GUI) — o script gera
 ## Como usar (CLI)
 
 ```text
-cue2chd gui
+cue2chd gui [jogo.cue]
 cue2chd info <jogo.cue>
 cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]
 cue2chd iso <jogo.cue> [saida.iso]
@@ -217,9 +217,10 @@ cue2chd ajuda | versao
   `.cue`); `ambos` exige que a pasta de saída já exista e confere o
   disco antes de gravar qualquer um dos dois arquivos.
 
-Nas GUIs do Windows, Linux e macOS: arraste o `.cue` para a janela ou
-clique em **Selecionar...**, escolha CHD, ISO ou os dois e clique em
-**Converter**. O botão **Sobre** mostra nome, versão, licença,
+Nas GUIs do Windows, Linux e macOS: arraste o `.cue` para a janela,
+clique em **Selecionar...** ou abra o arquivo com o CUE2CHD
+(`cue2chd jogo.cue` / `cue2chd gui jogo.cue` preenche o campo),
+escolha CHD, ISO ou os dois e clique em **Converter**. O botão **Sobre** mostra nome, versão, licença,
 desenvolvedor e a tabela de plataformas. Nos outros sistemas, a mesma
 conversão é feita pela CLI (`cue2chd ambos jogo.cue`).
 
@@ -235,17 +236,64 @@ ferramenta de manutenção; o programa continua zero dependência). Pode ser
 chamado de qualquer pasta e recusa arte original de tamanho diferente
 do calibrado, em vez de recortar no lugar errado.
 
+## macOS via Homebrew (tap próprio)
+
+```bash
+brew tap devv-gabriel/tap
+brew install cue2chd
+```
+
+A fórmula `cue2chd.rb` (repositório `homebrew-tap`) compila do
+código-fonte da release, conferindo o SHA-256, e instala o executável
+único com GUI Cocoa/AppKit + CLI. Sem assinatura/notarização da Apple:
+o Homebrew compila na sua máquina, então não há quarentena de download.
+
+## Opções experimentais (desde a 1.4.0) — o estável continua sendo o padrão
+
+As antigas limitações viraram **alternativas experimentais**, desligadas
+por padrão na GUI (grupo "Opções experimentais (padrão: estável)") e na
+CLI. Sem ligar nada, o comportamento e a saída são os da 1.3.0
+(byte-idênticos no disco de regressão). Ligando, o registro avisa que é
+experimental:
+
+- `--experimental-audio`: aceita `FILE WAVE`/`FILE MP3` no CUE,
+  decodificando com decodificadores próprios (zero dependências) para
+  áudio de CD 44,1 kHz estéreo. WAVE RIFF/RF64/BW64 PCM/float/A-law/
+  mu-law (mais de 2 canais passam por downmix estéreo normalizado);
+  MP3 MPEG-1/2/2.5 Layer III, com corte gapless quando há quadro
+  Xing/Info (tag LAME/Lavc). Áudio acima de 2 horas é recusado.
+  Reamostragem linear: para precisão de estúdio, converta para BIN
+  antes.
+- `--subcanal=preservar|gerar|descartar` (padrão preservar): gerar cria
+  subcanal P/Q **sintético** a partir da estrutura das trilhas — não é o
+  subcanal original do disco; descartar zera mesmo se o BIN trouxer um
+  real (2448).
+- `--experimental-leitura-chd` em `verificar`/`extrair`: lê CHD de
+  outras ferramentas com `cdlz` (LZMA), `cdfl` (FLAC estéreo de
+  16 bits a 44,1 kHz), `lzma` e remoção de sync/ECC (reconstrução
+  Reed-Solomon), validado contra o chdman 0.264. Sem a opção, esses
+  CHDs são recusados com motivo. A extração confere o SHA-1 do
+  cabeçalho antes de gerar o BIN e recusa CHD divergente.
+- `--iso-setor=2048|2324|2336` (padrão 2048): 2324 guarda a MODE2 forma
+  2 completa; 2336 guarda a MODE2 sem sync/cabeçalho. Não é ISO 9660
+  padrão: muitos emuladores não leem 2324/2336 como ISO.
+- O ícone embutido no `.exe` (recurso `.res` gerado pelo `build.rs`)
+  foi conferido ligando nos alvos Windows-GNU/MinGW (llvm-mingw,
+  `x86_64` e `aarch64-pc-windows-gnullvm`): RT_ICON em 7 tamanhos +
+  RT_GROUP_ICON presentes no executável, só DLLs do Windows; nos
+  alvos MSVC x86-64/ARM64 a conferência foi de compilação (`check`).
+  Abrir num Windows de verdade é a confirmação final.
+
 ## Limites honestos
 
-- Arquivos de áudio `WAVE`/`MP3` no CUE não são aceitos (converta para BIN).
-- Subcanal só é preservado se o BIN já vier em setores de 2448.
-- A leitura de CHD (`verificar`/`extrair`) cobre os codecs `cdzl`, `zlib` e
-  sem compressão; CHD de outras ferramentas com `cdlz`/`cdfl` e remoção de
-  sync/ECC não é lido aqui (a escrita é o foco).
-- ISO de trilha MODE2 forma 2 guarda os primeiros 2048 bytes de cada setor.
-- O ícone embutido no `.exe` é gerado pelo `build.rs` como recurso
-  `.res` e ligado pelo linker do alvo Windows MSVC (x86-64 e ARM64);
-  alvo Windows-GNU (MinGW) não foi validado.
+- As opções acima são experimentais: testadas contra chdman/ffmpeg e na
+  suíte de regressão, mas o caminho estável é o recomendado para uso
+  comum.
+- Subcanal gerado é reconstrução sintética (P/Q a partir da estrutura
+  do CUE, sem lead-in/TOC reais), não o original; R–W vão zerados. Ao extrair CHD com subcanal, o CUE usa trilhas `/2448`,
+  relidas por este conversor mas não aceitas pelo chdman como entrada
+  (ele descarta o subcanal ao extrair).
+- ISO 2324/2336 não é ISO 9660 padrão e pode não abrir em emuladores.
 
 ## Validação
 

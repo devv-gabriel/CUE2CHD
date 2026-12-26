@@ -2,7 +2,7 @@
 # CUE2CHD — conversor de CUE/BIN para CHD v5 e ISO 9660
 # Copyright (C) 2026 Gabriel Santos <dev.os@outlook.com>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Validador independente de CHD v5 (cdzl) usando só a biblioteca do Python.
+"""Validador independente de CHD v5 (cdzl/sem compressão) usando só a biblioteca do Python.
 
 Confere cabeçalho, metadados CHT2, mapa comprimido, CRC-16 dos hunks e do
 mapa, DEFLATE via zlib e SHA-1 bruto/combinado. Uso: validar_chd.py jogo.chd
@@ -22,6 +22,11 @@ import zlib
 
 class ChdInvalido(Exception):
     """CHD malformado ou fora do escopo deste validador."""
+
+
+def texto_seguro(texto):
+    """Remove controles/ESC: metadado de CHD alheio não injeta no terminal."""
+    return "".join(c if c.isprintable() else "�" for c in texto)[:512]
 
 
 def conferir(condicao, mensagem):
@@ -86,7 +91,7 @@ def validar(caminho):
     conferir(logico > 0, "tamanho lógico zerado no cabeçalho")
     conferir(mapa < len(dados), "deslocamento do mapa fora do arquivo")
     nome_codec = codec.decode("ascii", "replace").strip("\0") or "nenhum (sem compressão)"
-    print(f"codec={nome_codec} logico={logico} hunk={hunk} unidade={unidade}")
+    print(f"codec={texto_seguro(nome_codec)} logico={logico} hunk={hunk} unidade={unidade}")
     bruto = dados[64:84].hex()
     combinado = dados[84:104].hex()
 
@@ -107,10 +112,11 @@ def validar(caminho):
             posicao + 16 + comprimento <= len(dados),
             "metadado truncado (conteúdo passa do fim do arquivo)",
         )
-        metas.append(dados[posicao + 16 : posicao + 16 + comprimento])
+        flags = dados[posicao + 4]
+        metas.append((tag, flags, dados[posicao + 16 : posicao + 16 + comprimento]))
         print(
-            tag.decode("ascii", "replace"),
-            metas[-1].rstrip(b"\0").decode("utf-8", "replace"),
+            texto_seguro(tag.decode("ascii", "replace")),
+            texto_seguro(metas[-1][2].rstrip(b"\0").decode("utf-8", "replace")),
         )
         posicao = proximo
 
@@ -139,9 +145,11 @@ def validar(caminho):
         inicio = int.from_bytes(dados[mapa + 4 : mapa + 10], "big")
         crc_mapa = struct.unpack(">H", dados[mapa + 10 : mapa + 12])[0]
         bits_comprimento = dados[mapa + 12]
+        bits_proprio = dados[mapa + 13]
+        bits_pai = dados[mapa + 14]
         conferir(
-            1 <= bits_comprimento <= 24,
-            f"bits de comprimento do mapa absurdos: {bits_comprimento}",
+            1 <= bits_comprimento <= 24 and bits_proprio <= 32 and bits_pai <= 32,
+            f"bits do mapa absurdos: {bits_comprimento}/{bits_proprio}/{bits_pai}",
         )
         conferir(
             mapa + 16 + comprimento_mapa == len(dados),
@@ -187,15 +195,51 @@ def validar(caminho):
                     return codigos[(comprimento, codigo)]
             raise ChdInvalido("tipo inválido no mapa comprimido")
 
-        tipos = [ler_tipo() for _ in range(total)]
+        tipos = []
+        anterior = 0  # o chdman abre o mapa repetindo o codec 0
+        while len(tipos) < total:
+            tipo = ler_tipo()
+            if tipo == 7:
+                repeticoes = 3 + ler_tipo()
+            elif tipo == 8:
+                repeticoes = 19 + (ler_tipo() << 4) + ler_tipo()
+            else:
+                tipos.append(tipo)
+                anterior = tipo
+                continue
+            tipos.extend([anterior] * min(repeticoes, total - len(tipos)))
         posicao = inicio
         expandido = bytearray()
+        quadros = []  # hunk descomprimido por índice (p/ autorreferência)
+        ultimo_proprio = 0
         for numero, tipo in enumerate(tipos):
             conferir(
-                tipo in (0, 4),
+                tipo in (0, 4, 5, 9, 10),
                 f"hunk {numero} com tipo {tipo}: fora do escopo deste validador "
-                "(só 0=cdzl e 4=sem compressão)",
+                "(0=cdzl, 4=sem compressão, 5/9/10=autorreferência; "
+                "delta com pai não é coberto)",
             )
+            if tipo in (5, 9, 10):
+                # Autorreferência: copia um hunk anterior já conferido.
+                if tipo == 5:
+                    ultimo_proprio = leitor.ler(bits_proprio)
+                elif tipo == 10:
+                    ultimo_proprio += 1
+                conferir(
+                    ultimo_proprio < numero,
+                    f"hunk {numero} referencia o hunk {ultimo_proprio}, "
+                    "que ainda não foi lido (ciclo ou fora do vetor)",
+                )
+                quadro = quadros[ultimo_proprio]
+                quadros.append(quadro)
+                saida += quadro
+                expandido += (
+                    bytes([5])
+                    + (0).to_bytes(3, "big")
+                    + ultimo_proprio.to_bytes(6, "big")
+                    + (0).to_bytes(2, "big")
+                )
+                continue
             if tipo != 4:
                 comprimento = leitor.ler(bits_comprimento)
                 crc = leitor.ler(16)
@@ -231,6 +275,7 @@ def validar(caminho):
                 quadro = dados[posicao : posicao + hunk]
                 conferir(len(quadro) == hunk, f"hunk {numero} fora do arquivo")
             conferir(crc16(quadro) == crc, f"CRC do hunk {numero} não confere")
+            quadros.append(bytes(quadro))
             saida += quadro
             expandido += (
                 bytes([tipo])
@@ -248,7 +293,11 @@ def validar(caminho):
           hashlib.md5(saida).hexdigest())
     if bruto != "00" * 20:
         conferir(sha == bruto, "SHA-1 bruto não confere com o cabeçalho")
-        hashes = sorted(b"CHT2" + hashlib.sha1(m).digest() for m in metas)
+        # Só metadados com a flag "entra no hash" (bit 0), com a tag real:
+        # assumir CHT2 para todos reprovava CHD válido com metadado extra.
+        hashes = sorted(
+            tag + hashlib.sha1(m).digest() for tag, flags, m in metas if flags & 1
+        )
         conferir(
             hashlib.sha1(bytes.fromhex(bruto) + b"".join(hashes)).hexdigest() == combinado,
             "SHA-1 combinado não confere com o cabeçalho",

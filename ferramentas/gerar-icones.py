@@ -117,6 +117,19 @@ def gerar() -> dict:
 
 
 def main() -> int:
+    # Argumento desconhecido não regenera nada em silêncio
+    # (--help antes regenerava o conjunto inteiro).
+    if sys.argv[1:] in (["-h"], ["--help"], ["ajuda"]):
+        print("uso: python3 ferramentas/gerar-icones.py")
+        print("Gera ICO/ICNS/PNG/RGBA em icones/ a partir da arte original.")
+        return 0
+    if len(sys.argv) > 1:
+        print(
+            f"erro: argumento desconhecido: {' '.join(sys.argv[1:])} "
+            "(uso: python3 ferramentas/gerar-icones.py)",
+            file=sys.stderr,
+        )
+        return 2
     arquivos = gerar()
     for relativo, conteudo in sorted(arquivos.items()):
         destino = PASTA_ICONES / relativo

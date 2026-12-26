@@ -14,7 +14,9 @@ use conversor_cue_bin::iso;
 use std::path::PathBuf;
 
 fn pasta_teste(nome: &str) -> PathBuf {
-    let pasta = std::env::temp_dir().join(format!("cue2chd-teste-{nome}"));
+    // Única por processo: nome fixo colidia com outra suíte/processo
+    // rodando em paralelo e o teste falhava sem defeito no código.
+    let pasta = std::env::temp_dir().join(format!("cue2chd-teste-{nome}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&pasta);
     std::fs::create_dir_all(&pasta).unwrap();
     pasta

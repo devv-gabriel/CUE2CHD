@@ -35,7 +35,9 @@
 //!   pool que o AppKit mantém por evento; a thread de conversão cria o
 //!   próprio pool ao avisar a thread principal.
 
-use crate::conversao::{self, Formato};
+use crate::conversao::{self, Formato, OpcoesConversao};
+use crate::disco::ModoSubcanal;
+use crate::iso::TamanhoSetorIso;
 use crate::plataforma;
 use crate::{icone, NOME, VERSAO};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -270,7 +272,15 @@ struct Estado {
     radio_iso: usize,
     radio_ambos: usize,
     sem_compressao: usize,
+    audio_experimental: usize,
+    subcanal_preservar: usize,
+    subcanal_gerar: usize,
+    subcanal_descartar: usize,
+    setor_2048: usize,
+    setor_2324: usize,
+    setor_2336: usize,
     botao_converter: usize,
+    botao_selecionar: usize,
     progresso: usize,
     registro: usize,
     texto_registro: String,
@@ -284,7 +294,15 @@ static ESTADO: Mutex<Estado> = Mutex::new(Estado {
     radio_iso: 0,
     radio_ambos: 0,
     sem_compressao: 0,
+    audio_experimental: 0,
+    subcanal_preservar: 0,
+    subcanal_gerar: 0,
+    subcanal_descartar: 0,
+    setor_2048: 0,
+    setor_2324: 0,
+    setor_2336: 0,
     botao_converter: 0,
+    botao_selecionar: 0,
     progresso: 0,
     registro: 0,
     texto_registro: String::new(),
@@ -365,7 +383,12 @@ fn enfileirar(evento: Evento) {
 
 /// Inicia a thread de conversão; devolve `false` se ela não pôde ser
 /// criada (quem chama desfaz o estado "convertendo").
-fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) -> bool {
+fn converter_em_segundo_plano(
+    cue: PathBuf,
+    formato: Formato,
+    sem_compressao: bool,
+    opcoes: OpcoesConversao,
+) -> bool {
     let criada = std::thread::Builder::new()
         .name("conversao".to_string())
         .spawn(move || {
@@ -387,10 +410,11 @@ fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bo
             // Pânico na conversão não pode deixar o botão Converter
             // desligado e a janela impossível de fechar para sempre.
             let desfecho = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                conversao::converter(
+                conversao::converter_com_opcoes(
                     &cue,
                     formato,
                     sem_compressao,
+                    opcoes,
                     &mut registrar,
                     &mut progresso,
                 )
@@ -427,6 +451,42 @@ fn definir_campo(caminho: &str) {
     if campo != 0 {
         unsafe {
             enviar1::<Id, ()>(campo as Id, seletor("setStringValue:"), texto_ns(caminho));
+        }
+    }
+}
+
+/// Trava/destrava os controles durante a conversão (menos Sobre):
+/// mudar formato/opções/caminho no meio não afeta a conversão em
+/// curso e só confunde o que está saindo.
+fn travar_controles(bloquear: bool) {
+    let controles = {
+        let estado = travar(&ESTADO);
+        [
+            estado.campo_cue,
+            estado.radio_chd,
+            estado.radio_iso,
+            estado.radio_ambos,
+            estado.sem_compressao,
+            estado.audio_experimental,
+            estado.subcanal_preservar,
+            estado.subcanal_gerar,
+            estado.subcanal_descartar,
+            estado.setor_2048,
+            estado.setor_2324,
+            estado.setor_2336,
+            estado.botao_converter,
+            estado.botao_selecionar,
+        ]
+    };
+    for controle in controles {
+        if controle != 0 {
+            unsafe {
+                enviar1::<Bool, ()>(
+                    controle as Id,
+                    seletor("setEnabled:"),
+                    if bloquear { NAO } else { SIM },
+                );
+            }
         }
     }
 }
@@ -511,7 +571,12 @@ fn acao_formato_interno(_eu: Id, _metodo: Sel, remetente: Id) {
         let estado = travar(&ESTADO);
         (estado.radio_chd, estado.radio_iso, estado.radio_ambos)
     };
-    for (radio, valor) in [(chd, 1), (iso, 2), (ambos, 3)] {
+    marcar_radio_grupo(etiqueta, [(chd, 1), (iso, 2), (ambos, 3)]);
+}
+
+/// Liga só o radio da etiqueta clicada e desliga os outros do grupo.
+fn marcar_radio_grupo(etiqueta: isize, radios: [(usize, isize); 3]) {
+    for (radio, valor) in radios {
         if radio != 0 {
             unsafe {
                 enviar1::<isize, ()>(
@@ -528,12 +593,69 @@ fn acao_formato_interno(_eu: Id, _metodo: Sel, remetente: Id) {
     }
 }
 
+extern "C" fn acao_subcanal(_eu: Id, _metodo: Sel, remetente: Id) {
+    let _ = proteger(|| acao_subcanal_interno(_eu, _metodo, remetente));
+}
+
+fn acao_subcanal_interno(_eu: Id, _metodo: Sel, remetente: Id) {
+    if remetente.is_null() {
+        return;
+    }
+    let etiqueta = unsafe { enviar::<isize>(remetente, seletor("tag")) };
+    if !(11..=13).contains(&etiqueta) {
+        return;
+    }
+    let (preservar, gerar, descartar) = {
+        let estado = travar(&ESTADO);
+        (
+            estado.subcanal_preservar,
+            estado.subcanal_gerar,
+            estado.subcanal_descartar,
+        )
+    };
+    marcar_radio_grupo(etiqueta, [(preservar, 11), (gerar, 12), (descartar, 13)]);
+}
+
+extern "C" fn acao_setor_iso(_eu: Id, _metodo: Sel, remetente: Id) {
+    let _ = proteger(|| acao_setor_iso_interno(_eu, _metodo, remetente));
+}
+
+fn acao_setor_iso_interno(_eu: Id, _metodo: Sel, remetente: Id) {
+    if remetente.is_null() {
+        return;
+    }
+    let etiqueta = unsafe { enviar::<isize>(remetente, seletor("tag")) };
+    if !(21..=23).contains(&etiqueta) {
+        return;
+    }
+    let (setor_2048, setor_2324, setor_2336) = {
+        let estado = travar(&ESTADO);
+        (estado.setor_2048, estado.setor_2324, estado.setor_2336)
+    };
+    marcar_radio_grupo(
+        etiqueta,
+        [(setor_2048, 21), (setor_2324, 22), (setor_2336, 23)],
+    );
+}
+
 extern "C" fn acao_converter(_eu: Id, _metodo: Sel, _remetente: Id) {
     let _ = proteger(|| acao_converter_interno(_eu, _metodo, _remetente));
 }
 
 fn acao_converter_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
-    let (campo, radio_iso, radio_ambos, sem_compressao_caixa, botao, progresso) = {
+    let (
+        campo,
+        radio_iso,
+        radio_ambos,
+        sem_compressao_caixa,
+        audio_experimental_caixa,
+        subcanal_gerar,
+        subcanal_descartar,
+        setor_2324,
+        setor_2336,
+        _botao,
+        progresso,
+    ) = {
         let mut estado = travar(&ESTADO);
         if estado.convertendo {
             return;
@@ -544,6 +666,11 @@ fn acao_converter_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
             estado.radio_iso,
             estado.radio_ambos,
             estado.sem_compressao,
+            estado.audio_experimental,
+            estado.subcanal_gerar,
+            estado.subcanal_descartar,
+            estado.setor_2324,
+            estado.setor_2336,
             estado.botao_converter,
             estado.progresso,
         )
@@ -554,7 +681,9 @@ fn acao_converter_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
         let valor: Id = unsafe { enviar(campo as Id, seletor("stringValue")) };
         texto_de_ns(valor)
     };
-    if caminho.trim().is_empty() {
+    // Copiar caminho do Finder/terminal traz aspas envolventes.
+    let caminho_limpo = caminho.trim().trim_matches('"').trim();
+    if caminho_limpo.is_empty() {
         travar(&ESTADO).convertendo = false;
         alerta(NOME, "Selecione ou arraste um arquivo .cue primeiro.");
         return;
@@ -567,19 +696,39 @@ fn acao_converter_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
         Formato::Chd
     };
     let sem_compressao = marcado(sem_compressao_caixa);
+    // Experimentais: padrão estável (caixa desligada, preservar,
+    // 2048); só mudam por escolha explícita.
+    let opcoes = OpcoesConversao {
+        aceitar_audio_experimental: marcado(audio_experimental_caixa),
+        subcanal: if marcado(subcanal_gerar) {
+            ModoSubcanal::Gerar
+        } else if marcado(subcanal_descartar) {
+            ModoSubcanal::Descartar
+        } else {
+            ModoSubcanal::Preservar
+        },
+        setor_iso: if marcado(setor_2324) {
+            TamanhoSetorIso::Experimental2324
+        } else if marcado(setor_2336) {
+            TamanhoSetorIso::Experimental2336
+        } else {
+            TamanhoSetorIso::Padrao2048
+        },
+    };
+    travar_controles(true);
     unsafe {
-        if botao != 0 {
-            enviar1::<Bool, ()>(botao as Id, seletor("setEnabled:"), NAO);
-        }
         if progresso != 0 {
             enviar1::<f64, ()>(progresso as Id, seletor("setDoubleValue:"), 0.0);
         }
     }
-    if !converter_em_segundo_plano(PathBuf::from(caminho.trim()), formato, sem_compressao) {
+    if !converter_em_segundo_plano(
+        PathBuf::from(caminho_limpo),
+        formato,
+        sem_compressao,
+        opcoes,
+    ) {
         travar(&ESTADO).convertendo = false;
-        if botao != 0 {
-            unsafe { enviar1::<Bool, ()>(botao as Id, seletor("setEnabled:"), SIM) };
-        }
+        travar_controles(false);
         alerta(
             NOME,
             "Não foi possível iniciar a conversão (falha ao criar a thread de trabalho).",
@@ -601,9 +750,9 @@ fn atualizar_interface_interno(_eu: Id, _metodo: Sel, _objeto: Id) {
     if eventos.is_empty() {
         return;
     }
-    let (progresso, registro, botao) = {
+    let (progresso, registro) = {
         let estado = travar(&ESTADO);
-        (estado.progresso, estado.registro, estado.botao_converter)
+        (estado.progresso, estado.registro)
     };
     let mut linhas = String::new();
     for evento in eventos {
@@ -625,11 +774,7 @@ fn atualizar_interface_interno(_eu: Id, _metodo: Sel, _objeto: Id) {
             }
             Evento::Fim => {
                 travar(&ESTADO).convertendo = false;
-                if botao != 0 {
-                    unsafe {
-                        enviar1::<Bool, ()>(botao as Id, seletor("setEnabled:"), SIM);
-                    }
-                }
+                travar_controles(false);
             }
         }
     }
@@ -679,37 +824,78 @@ fn encerrar_sem_janelas_interno(_eu: Id, _metodo: Sel, _aplicativo: Id) -> Bool 
 /// Fechar a janela durante a conversão mataria o processo no meio da
 /// escrita do arquivo: recusa e avisa (delegado da janela).
 extern "C" fn janela_deve_fechar(_eu: Id, _metodo: Sel, _janela: Id) -> Bool {
-    proteger(|| {
-        if travar(&ESTADO).convertendo {
-            alerta(
-                NOME,
-                "Uma conversão está em andamento. Aguarde ela terminar antes de fechar, \
-                 para não deixar o arquivo incompleto.",
-            );
-            NAO
-        } else {
-            SIM
-        }
-    })
-    .unwrap_or(SIM)
+    if !travar(&ESTADO).convertendo {
+        return SIM;
+    }
+    // Convertendo: recusa mesmo se o alerta entrar em pânico
+    // (fail-closed; antes o pânico liberava fechar no meio).
+    let _ = proteger(|| {
+        alerta(
+            NOME,
+            "Uma conversão está em andamento. Aguarde ela terminar antes de fechar, \
+             para não deixar o arquivo incompleto.",
+        );
+    });
+    NAO
 }
 
 /// Cmd+Q / encerrar durante a conversão: idem (delegado do aplicativo).
 /// NSApplicationTerminateReply: cancelar = 0, encerrar agora = 1.
 extern "C" fn aplicativo_deve_encerrar(_eu: Id, _metodo: Sel, _aplicativo: Id) -> isize {
+    if !travar(&ESTADO).convertendo {
+        return 1;
+    }
+    let _ = proteger(|| {
+        alerta(
+            NOME,
+            "Uma conversão está em andamento. Aguarde ela terminar antes de encerrar, \
+             para não deixar o arquivo incompleto.",
+        );
+    });
+    0
+}
+
+/// Abrir com o CUE2CHD (Finder/Dock/`open -a`): o caminho chega pelo
+/// delegado do aplicativo e preenche o campo, como arrastar-e-soltar.
+extern "C" fn aplicativo_abrir_arquivo(
+    _eu: Id,
+    _metodo: Sel,
+    _aplicativo: Id,
+    caminho: Id,
+) -> Bool {
     proteger(|| {
         if travar(&ESTADO).convertendo {
-            alerta(
-                NOME,
-                "Uma conversão está em andamento. Aguarde ela terminar antes de encerrar, \
-                 para não deixar o arquivo incompleto.",
-            );
-            0
+            return NAO;
+        }
+        let caminho = texto_de_ns(caminho);
+        if caminho.is_empty() {
+            NAO
         } else {
-            1
+            definir_campo(&caminho);
+            SIM
         }
     })
-    .unwrap_or(1)
+    .unwrap_or(NAO)
+}
+
+extern "C" fn aplicativo_abrir_urls(_eu: Id, _metodo: Sel, _aplicativo: Id, urls: Id) {
+    let _ = proteger(|| {
+        if travar(&ESTADO).convertendo || urls.is_null() {
+            return;
+        }
+        unsafe {
+            if enviar::<usize>(urls, seletor("count")) > 0 {
+                let url: Id = enviar1::<usize, Id>(urls, seletor("objectAtIndex:"), 0);
+                if !url.is_null() && enviar::<Bool>(url, seletor("isFileURL")) == SIM {
+                    let caminho: Id = enviar(url, seletor("path"));
+                    let caminho = texto_de_ns(caminho);
+                    if !caminho.is_empty() {
+                        definir_campo(&caminho);
+                    }
+                }
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------
@@ -736,7 +922,7 @@ extern "C" fn arrastar_entrou(_eu: Id, _metodo: Sel, remetente: Id) -> usize {
 }
 
 fn arrastar_entrou_interno(_eu: Id, _metodo: Sel, remetente: Id) -> usize {
-    if !arrastar_tem_arquivo(remetente) {
+    if travar(&ESTADO).convertendo || !arrastar_tem_arquivo(remetente) {
         return 0; // NSDragOperationNone
     }
     // Só promete cópia se a origem permite cópia.
@@ -765,6 +951,9 @@ extern "C" fn arrastar_soltou(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
 }
 
 fn arrastar_soltou_interno(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
+    if travar(&ESTADO).convertendo {
+        return NAO;
+    }
     unsafe {
         let area: Id = enviar(remetente, seletor("draggingPasteboard"));
         if area.is_null() {
@@ -1018,7 +1207,7 @@ fn montar_menu(aplicativo: Id, controle: Id) {
 // Entrada da GUI
 // ---------------------------------------------------------------------
 
-pub fn executar() {
+pub fn executar_com_caminho(caminho_inicial: Option<PathBuf>) {
     unsafe {
         let pool = novo("NSAutoreleasePool");
 
@@ -1060,6 +1249,16 @@ pub fn executar() {
                 ("selecionar:", acao_selecionar as *const () as usize, "v@:@"),
                 ("sobre:", acao_sobre as *const () as usize, "v@:@"),
                 ("formatoMudou:", acao_formato as *const () as usize, "v@:@"),
+                (
+                    "subcanalMudou:",
+                    acao_subcanal as *const () as usize,
+                    "v@:@",
+                ),
+                (
+                    "setorIsoMudou:",
+                    acao_setor_iso as *const () as usize,
+                    "v@:@",
+                ),
                 ("converter:", acao_converter as *const () as usize, "v@:@"),
                 (
                     "atualizarInterface:",
@@ -1080,6 +1279,16 @@ pub fn executar() {
                     "applicationShouldTerminate:",
                     aplicativo_deve_encerrar as *const () as usize,
                     "q@:@",
+                ),
+                (
+                    "application:openFile:",
+                    aplicativo_abrir_arquivo as *const () as usize,
+                    "B@:@@",
+                ),
+                (
+                    "application:openURLs:",
+                    aplicativo_abrir_urls as *const () as usize,
+                    "v@:@@",
                 ),
             ],
         );
@@ -1121,7 +1330,7 @@ pub fn executar() {
         montar_menu(aplicativo, controle);
 
         // Janela (origem das coordenadas no canto inferior esquerdo).
-        let quadro_janela = retangulo(0.0, 0.0, 660.0, 560.0);
+        let quadro_janela = retangulo(0.0, 0.0, 660.0, 700.0);
         let janela: Id = enviar(classe_janela, seletor("alloc"));
         let janela: Id = enviar4::<Retangulo, usize, usize, Bool, Id>(
             janela,
@@ -1144,8 +1353,8 @@ pub fn executar() {
             janela,
             seletor("setMinSize:"),
             Tamanho {
-                largura: 560.0,
-                altura: 480.0,
+                largura: 660.0,
+                altura: 620.0,
             },
         );
         enviar1::<Bool, ()>(janela, seletor("setReleasedWhenClosed:"), NAO);
@@ -1177,12 +1386,12 @@ pub fn executar() {
         rotulo(
             vista,
             "Arquivo .cue (arraste para cá ou selecione):",
-            retangulo(16.0, 516.0, 500.0, 20.0),
+            retangulo(16.0, 656.0, 500.0, 20.0),
             13.0,
             false,
             false,
         );
-        let campo_cue = novo_com_quadro("NSTextField", retangulo(16.0, 484.0, 500.0, 26.0));
+        let campo_cue = novo_com_quadro("NSTextField", retangulo(16.0, 624.0, 500.0, 26.0));
         let fonte_campo = fonte(13.0, false);
         if !fonte_campo.is_null() {
             enviar1::<Id, ()>(campo_cue, seletor("setFont:"), fonte_campo);
@@ -1196,7 +1405,7 @@ pub fn executar() {
             vista,
             controle,
             "Selecionar...",
-            retangulo(526.0, 484.0, 118.0, 26.0),
+            retangulo(526.0, 624.0, 118.0, 26.0),
             None,
             Some("selecionar:"),
             0,
@@ -1213,7 +1422,7 @@ pub fn executar() {
         }
 
         // Formato de saída (caixa de grupo atrás dos radios).
-        let caixa = novo_com_quadro("NSBox", retangulo(16.0, 344.0, 628.0, 86.0));
+        let caixa = novo_com_quadro("NSBox", retangulo(16.0, 484.0, 628.0, 86.0));
         let titulo_caixa = texto_ns("Formato de saída");
         if !titulo_caixa.is_null() {
             enviar1::<Id, ()>(caixa, seletor("setTitle:"), titulo_caixa);
@@ -1225,7 +1434,7 @@ pub fn executar() {
             vista,
             controle,
             "CHD (disco completo, com áudio)",
-            retangulo(32.0, 396.0, 300.0, 22.0),
+            retangulo(32.0, 536.0, 300.0, 22.0),
             Some(BOTAO_RADIO),
             Some("formatoMudou:"),
             1,
@@ -1235,7 +1444,7 @@ pub fn executar() {
             vista,
             controle,
             "ISO (só dados, qualquer emulador)",
-            retangulo(344.0, 396.0, 300.0, 22.0),
+            retangulo(344.0, 536.0, 300.0, 22.0),
             Some(BOTAO_RADIO),
             Some("formatoMudou:"),
             2,
@@ -1244,7 +1453,7 @@ pub fn executar() {
             vista,
             controle,
             "Os dois",
-            retangulo(32.0, 366.0, 120.0, 22.0),
+            retangulo(32.0, 506.0, 120.0, 22.0),
             Some(BOTAO_RADIO),
             Some("formatoMudou:"),
             3,
@@ -1253,12 +1462,126 @@ pub fn executar() {
             vista,
             controle,
             "CHD sem compressão",
-            retangulo(344.0, 366.0, 220.0, 22.0),
+            retangulo(344.0, 506.0, 220.0, 22.0),
             Some(BOTAO_MARCAR),
             None,
             0,
         );
         enviar1::<isize, ()>(sem_compressao, seletor("setState:"), ESTADO_DESLIGADO);
+
+        // Opções experimentais: nascem desligadas/no padrão estável.
+        let caixa_experimental = novo_com_quadro("NSBox", retangulo(16.0, 344.0, 628.0, 128.0));
+        let titulo_experimental = texto_ns("Opções experimentais (padrão: estável)");
+        if !titulo_experimental.is_null() {
+            enviar1::<Id, ()>(
+                caixa_experimental,
+                seletor("setTitle:"),
+                titulo_experimental,
+            );
+        }
+        enviar1::<isize, ()>(
+            caixa_experimental,
+            seletor("setTitlePosition:"),
+            TITULO_NO_TOPO,
+        );
+        adicionar(
+            vista,
+            caixa_experimental,
+            REDIM_LARGURA | REDIM_MARGEM_INFERIOR,
+        );
+
+        let audio_experimental = botao(
+            vista,
+            controle,
+            "Experimental: aceitar WAVE/MP3 no CUE",
+            retangulo(32.0, 438.0, 560.0, 22.0),
+            Some(BOTAO_MARCAR),
+            None,
+            0,
+        );
+        enviar1::<isize, ()>(audio_experimental, seletor("setState:"), ESTADO_DESLIGADO);
+
+        rotulo(
+            vista,
+            "Subcanal (experimental):",
+            retangulo(32.0, 412.0, 180.0, 22.0),
+            13.0,
+            false,
+            false,
+        );
+        let subcanal_preservar = botao(
+            vista,
+            controle,
+            "Preservar (padrão)",
+            retangulo(220.0, 412.0, 150.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("subcanalMudou:"),
+            11,
+        );
+        enviar1::<isize, ()>(subcanal_preservar, seletor("setState:"), ESTADO_LIGADO);
+        let subcanal_gerar = botao(
+            vista,
+            controle,
+            "Gerar",
+            retangulo(374.0, 412.0, 80.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("subcanalMudou:"),
+            12,
+        );
+        let subcanal_descartar = botao(
+            vista,
+            controle,
+            "Descartar",
+            retangulo(458.0, 412.0, 112.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("subcanalMudou:"),
+            13,
+        );
+        rotulo(
+            vista,
+            "Aviso: gerar cria subcanal sintético, não é o original do disco.",
+            retangulo(32.0, 388.0, 596.0, 22.0),
+            11.0,
+            false,
+            false,
+        );
+
+        rotulo(
+            vista,
+            "Setor ISO (experimental):",
+            retangulo(32.0, 362.0, 180.0, 22.0),
+            13.0,
+            false,
+            false,
+        );
+        let setor_2048 = botao(
+            vista,
+            controle,
+            "2048 (padrão)",
+            retangulo(220.0, 362.0, 140.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("setorIsoMudou:"),
+            21,
+        );
+        enviar1::<isize, ()>(setor_2048, seletor("setState:"), ESTADO_LIGADO);
+        let setor_2324 = botao(
+            vista,
+            controle,
+            "2324",
+            retangulo(364.0, 362.0, 80.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("setorIsoMudou:"),
+            22,
+        );
+        let setor_2336 = botao(
+            vista,
+            controle,
+            "2336",
+            retangulo(448.0, 362.0, 80.0, 22.0),
+            Some(BOTAO_RADIO),
+            Some("setorIsoMudou:"),
+            23,
+        );
 
         // Converter, Sobre e barra de progresso.
         let botao_converter = botao(
@@ -1349,11 +1672,22 @@ pub fn executar() {
             estado.radio_iso = radio_iso as usize;
             estado.radio_ambos = radio_ambos as usize;
             estado.sem_compressao = sem_compressao as usize;
+            estado.audio_experimental = audio_experimental as usize;
+            estado.subcanal_preservar = subcanal_preservar as usize;
+            estado.subcanal_gerar = subcanal_gerar as usize;
+            estado.subcanal_descartar = subcanal_descartar as usize;
+            estado.setor_2048 = setor_2048 as usize;
+            estado.setor_2324 = setor_2324 as usize;
+            estado.setor_2336 = setor_2336 as usize;
             estado.botao_converter = botao_converter as usize;
+            estado.botao_selecionar = botao_selecionar as usize;
             estado.progresso = progresso as usize;
             estado.registro = registro as usize;
         }
 
+        if let Some(caminho) = &caminho_inicial {
+            definir_campo(&caminho.to_string_lossy());
+        }
         enviar::<()>(janela, seletor("center"));
         enviar1::<Id, ()>(janela, seletor("makeKeyAndOrderFront:"), NULO);
         enviar1::<Bool, ()>(aplicativo, seletor("activateIgnoringOtherApps:"), SIM);

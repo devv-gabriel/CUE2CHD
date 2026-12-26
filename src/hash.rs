@@ -282,5 +282,16 @@ mod testes {
         m.atualizar(b"abc");
         assert_eq!(hex(&m.finalizar()), "900150983cd24fb0d6963f7d28e17f72");
         assert_eq!(crc16_ccitt(b"123456789"), 0x29b1);
+        // Vetores padrão de 1 milhão de 'a' (muitos blocos + padding).
+        let milhoes = vec![b'a'; 1_000_000];
+        assert_eq!(
+            hex(&sha1(&milhoes)),
+            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+        );
+        let mut m = Md5::novo();
+        for pedaco in milhoes.chunks(65_537) {
+            m.atualizar(pedaco);
+        }
+        assert_eq!(hex(&m.finalizar()), "7707d6ae4e027c70eea2a935c2296f21");
     }
 }

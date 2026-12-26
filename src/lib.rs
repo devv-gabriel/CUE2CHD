@@ -19,14 +19,19 @@
 //! CUE2CHD — conversor de imagens CUE/BIN para CHD v5 e ISO 9660.
 //! Rust puro, zero dependências externas, qualquer sistema operacional.
 
+pub mod audio;
 pub mod chd;
 pub mod conversao;
 pub mod deflate;
 pub mod disco;
+pub mod flac;
 pub mod gui;
 pub mod hash;
 pub mod icone;
 pub mod iso;
+pub mod lzma;
+#[allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
+pub mod mp3;
 pub mod plataforma;
 
 pub const NOME: &str = "CUE2CHD";

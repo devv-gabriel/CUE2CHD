@@ -28,9 +28,9 @@
 //! destino anterior fica intacto e não sobra arquivo parcial.
 
 use conversor_cue_bin::chd::{self, Compressao};
-use conversor_cue_bin::disco::{self, Disco};
+use conversor_cue_bin::disco::{self, mesmo_arquivo, Disco, ModoSubcanal};
 use conversor_cue_bin::gui;
-use conversor_cue_bin::iso;
+use conversor_cue_bin::iso::{self, TamanhoSetorIso};
 use conversor_cue_bin::plataforma;
 use conversor_cue_bin::{DESENVOLVEDOR, EMAIL, LICENCA, NOME, VERSAO};
 use std::ffi::OsString;
@@ -68,6 +68,18 @@ impl From<String> for ErroCli {
 
 type ResultadoCli<T> = Result<T, ErroCli>;
 
+/// Texto pronto para o terminal: caracteres de controle (menos a
+/// quebra de linha das mensagens de uso) viram `?`. Nome de arquivo,
+/// comando e opção vêm de fora e um ESC neles injetava sequência
+/// ANSI no terminal; a biblioteca já sanitiza o que vem de CUE/CHD,
+/// aqui é a última linha de defesa para caminhos e argumentos.
+fn texto_terminal_seguro(texto: &str) -> String {
+    texto
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
+        .collect()
+}
+
 /// Escreve uma linha no stdout sem entrar em pânico se o cano fechar
 /// (`cue2chd ajuda | head`): `println!` abortaria com código 101.
 macro_rules! dizer {
@@ -75,7 +87,11 @@ macro_rules! dizer {
         let _ = writeln!(std::io::stdout().lock());
     }};
     ($($parte:tt)*) => {{
-        let _ = writeln!(std::io::stdout().lock(), $($parte)*);
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            texto_terminal_seguro(&format!($($parte)*))
+        );
     }};
 }
 
@@ -88,16 +104,24 @@ fn texto_uso() -> String {
          {}\n\
          \n\
          Uso (executável único: sem argumentos abre a GUI onde há GUI):\n\
-         \x20 cue2chd gui\n\
+         \x20 cue2chd gui [jogo.cue]\n\
          \x20 cue2chd info <jogo.cue>\n\
-         \x20 cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]\n\
-         \x20 cue2chd iso <jogo.cue> [saida.iso]\n\
-         \x20 cue2chd ambos <jogo.cue> [pasta-de-saida]\n\
-         \x20 cue2chd verificar <jogo.chd>\n\
+         \x20 cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao] [opções experimentais]\n\
+         \x20 cue2chd iso <jogo.cue> [saida.iso] [opções experimentais]\n\
+         \x20 cue2chd ambos <jogo.cue> [pasta-de-saida] [opções experimentais]\n\
+         \x20 cue2chd verificar <jogo.chd> [--experimental-leitura-chd]\n\
          \x20 cue2chd info-chd <jogo.chd>\n\
-         \x20 cue2chd extrair <jogo.chd> [saida.cue]   (gera saida.cue + saida.bin)\n\
+         \x20 cue2chd extrair <jogo.chd> [saida.cue] [--experimental-leitura-chd]\n\
          \x20 cue2chd ajuda | versao\n\
          \n\
+         Opções EXPERIMENTAIS (desligadas por padrão; o estável não muda):\n\
+         \x20 --experimental-audio      aceita FILE WAVE/MP3 no CUE (decodifica p/ CD)\n\
+         \x20 --subcanal=preservar|gerar|descartar  (padrão preservar; gerar cria Q/P\n\
+         \x20                           sintético, não é o original; descartar zera)\n\
+         \x20 --iso-setor=2048|2324|2336  (padrão 2048; 2324 = MODE2 forma 2 completo,\n\
+         \x20                           2336 = MODE2 sem sync/cabeçalho; muitos\n\
+         \x20                           emuladores não leem 2324/2336 como ISO)\n\
+         \x20 --experimental-leitura-chd  verificar/extrair cdlz/cdfl/lzma e sync/ECC\n\
          A opção --sem-compressao pode vir antes ou depois da saída. Nome de\n\
          arquivo começando com \"-\" pede \"--\" antes dele (ex.: info -- -jogo.cue).\n\
          A saída sobrescreve arquivo existente, mas nunca a entrada (.cue/.bin/.chd\n\
@@ -141,15 +165,22 @@ fn mostrar_disco(disco: &Disco) {
 }
 
 fn progresso(rotulo: &str) -> impl FnMut(u64, u64) + '_ {
+    progresso_fase(rotulo, 0, 100)
+}
+
+/// Progresso dentro de uma faixa do total: a barra não volta para trás
+/// quando a conversão passa da escrita para a verificação.
+fn progresso_fase(rotulo: &str, inicio: u64, fim: u64) -> impl FnMut(u64, u64) + '_ {
     let mut ultimo = u64::MAX;
     let mut terminou = false;
     move |feito, total| {
         // u128 evita overflow de feito*100; o teto evita passar de 100%.
-        let porcento = if total == 0 {
+        let fracao = if total == 0 {
             100
         } else {
             ((feito as u128 * 100) / total as u128).min(100) as u64
         };
+        let porcento = inicio + (fim - inicio) * fracao / 100;
         if porcento != ultimo {
             ultimo = porcento;
             let mut saida = std::io::stdout().lock();
@@ -161,42 +192,6 @@ fn progresso(rotulo: &str) -> impl FnMut(u64, u64) + '_ {
             dizer!();
         }
     }
-}
-
-/// Caminho comparável para detectar "saída é a própria entrada":
-/// resolve links simbólicos e `.`/`..` quando o arquivo existe; se a
-/// saída ainda não existe, resolve a pasta dela e junta o nome.
-fn caminho_comparavel(caminho: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(caminho) {
-        return real;
-    }
-    if let (Some(pasta), Some(nome)) = (caminho.parent(), caminho.file_name()) {
-        let pasta = if pasta.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            pasta
-        };
-        if let Ok(real) = std::fs::canonicalize(pasta) {
-            return real.join(nome);
-        }
-    }
-    std::path::absolute(caminho).unwrap_or_else(|_| caminho.to_path_buf())
-}
-
-fn mesmo_arquivo(a: &Path, b: &Path) -> bool {
-    let (a, b) = (caminho_comparavel(a), caminho_comparavel(b));
-    if a == b {
-        return true;
-    }
-    // Windows e macOS (APFS comum) não diferenciam maiúsculas no nome:
-    // "JOGO.CUE" e "jogo.cue" são o mesmo arquivo. Recusar por engano
-    // num volume sensível a maiúsculas é o lado seguro.
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        return a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
-    }
-    #[allow(unreachable_code)]
-    false
 }
 
 /// Confere o destino antes de gravar: nome válido, pasta existente e
@@ -245,14 +240,24 @@ fn caminho_temporario(saida: &Path) -> PathBuf {
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let nome = saida.file_name().unwrap_or_default().to_string_lossy();
+    // Truncado como no parcial da biblioteca: destino com nome perto
+    // do limite do sistema de arquivos estourava o nome temporário.
+    let nome: String = saida
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .take(80)
+        .collect();
     loop {
         let numero = CONTADOR_TEMPORARIO.fetch_add(1, Ordering::Relaxed);
         let candidato = pasta.join(format!(
             ".{nome}.cue2chd-tmp-{}-{numero}",
             std::process::id()
         ));
-        if !candidato.exists() {
+        // symlink_metadata (e não exists): link quebrado plantado no
+        // nome previsível também conta como ocupado.
+        if std::fs::symlink_metadata(&candidato).is_err() {
             return candidato;
         }
     }
@@ -270,9 +275,13 @@ fn gravar_atomico<T>(
     let temporario = caminho_temporario(saida);
     match operacao(&temporario) {
         Ok(valor) => {
-            // Preserva as permissões do arquivo substituído, se havia um.
-            if let Ok(meta) = std::fs::metadata(saida) {
-                let _ = std::fs::set_permissions(&temporario, meta.permissions());
+            // Preserva as permissões do arquivo substituído, se havia
+            // um (link simbólico é substituído como link: as
+            // permissões do alvo não se aplicam).
+            if let Ok(meta) = std::fs::symlink_metadata(saida) {
+                if !meta.file_type().is_symlink() {
+                    let _ = std::fs::set_permissions(&temporario, meta.permissions());
+                }
             }
             std::fs::rename(&temporario, saida).map_err(|e| {
                 let _ = std::fs::remove_file(&temporario);
@@ -302,16 +311,102 @@ fn entradas_do_disco<'a>(cue: &'a Path, disco: &'a Disco) -> Vec<&'a Path> {
     entradas
 }
 
-fn converter_chd(cue: &Path, saida: &Path, compressao: Compressao) -> ResultadoCli<()> {
-    let disco = disco::ler_cue(cue)?;
+const OPCOES_EXPERIMENTAIS: &[&str] = &[
+    "--experimental-audio",
+    "--subcanal=preservar",
+    "--subcanal=gerar",
+    "--subcanal=descartar",
+    "--iso-setor=2048",
+    "--iso-setor=2324",
+    "--iso-setor=2336",
+];
+
+/// Opções de cada comando: opção de outro comando era aceita e
+/// ignorada em silêncio (`chd --iso-setor=2324` convertia como se
+/// nada, ainda anunciando "opções experimentais ligadas").
+const OPCOES_CHD: &[&str] = &[
+    "--sem-compressao",
+    "--experimental-audio",
+    "--subcanal=preservar",
+    "--subcanal=gerar",
+    "--subcanal=descartar",
+];
+const OPCOES_ISO: &[&str] = &[
+    "--experimental-audio",
+    "--iso-setor=2048",
+    "--iso-setor=2324",
+    "--iso-setor=2336",
+];
+const OPCOES_AMBOS: &[&str] = OPCOES_EXPERIMENTAIS;
+
+/// Valores contraditórios da mesma opção (`--subcanal=gerar
+/// --subcanal=descartar`) eram resolvidos por precedência silenciosa
+/// interna; agora são erro de uso. Repetir o mesmo valor é aceito.
+fn validar_contraditorias(opcoes: &[String], sintaxe: &str) -> ResultadoCli<()> {
+    for prefixo in ["--subcanal=", "--iso-setor="] {
+        let mut valores: Vec<&str> = opcoes
+            .iter()
+            .map(|o| o.as_str())
+            .filter(|o| o.starts_with(prefixo))
+            .collect();
+        valores.sort_unstable();
+        valores.dedup();
+        if valores.len() > 1 {
+            return Err(ErroCli::uso(format!(
+                "opções contraditórias: {}\nuso: {sintaxe}",
+                valores.join(" e ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn opcoes_das_flags(flags: &[String]) -> (bool, ModoSubcanal, TamanhoSetorIso) {
+    let audio = flags.iter().any(|f| f == "--experimental-audio");
+    let subcanal = if flags.iter().any(|f| f == "--subcanal=gerar") {
+        ModoSubcanal::Gerar
+    } else if flags.iter().any(|f| f == "--subcanal=descartar") {
+        ModoSubcanal::Descartar
+    } else {
+        ModoSubcanal::Preservar
+    };
+    let setor = if flags.iter().any(|f| f == "--iso-setor=2324") {
+        TamanhoSetorIso::Experimental2324
+    } else if flags.iter().any(|f| f == "--iso-setor=2336") {
+        TamanhoSetorIso::Experimental2336
+    } else {
+        TamanhoSetorIso::Padrao2048
+    };
+    (audio, subcanal, setor)
+}
+
+fn avisar_experimentais(flags: &[String]) {
+    if flags.iter().any(|f| {
+        OPCOES_EXPERIMENTAIS.contains(&f.as_str())
+            && f != "--subcanal=preservar"
+            && f != "--iso-setor=2048"
+    }) {
+        dizer!("opções experimentais ligadas por escolha sua; o caminho estável continua sendo o padrão");
+    }
+}
+
+fn converter_chd(
+    cue: &Path,
+    saida: &Path,
+    compressao: Compressao,
+    audio_experimental: bool,
+    subcanal: ModoSubcanal,
+) -> ResultadoCli<()> {
+    let disco = disco::ler_cue_com_opcoes(cue, audio_experimental)?;
     mostrar_disco(&disco);
     let entradas = entradas_do_disco(cue, &disco);
     let (relatorio, verificacao) = gravar_atomico(saida, &entradas, |temporario| {
-        let mut mostrar = progresso("CHD");
-        let relatorio = chd::escrever_chd(&disco, temporario, compressao, &mut mostrar)?;
+        let mut mostrar = progresso_fase("CHD", 0, 70);
+        let relatorio =
+            chd::escrever_chd_com_opcoes(&disco, temporario, compressao, subcanal, &mut mostrar)?;
         // Verificação imediata do que foi gravado, ainda no temporário:
         // CHD que não confere não chega a virar o destino.
-        let mut mostrar = progresso("verificando");
+        let mut mostrar = progresso_fase("verificando", 70, 100);
         let verificacao = chd::verificar(temporario, &mut mostrar)?;
         if !verificacao.hashes_conferem {
             return Err("o CHD gravado não passou na verificação".into());
@@ -331,8 +426,13 @@ fn converter_chd(cue: &Path, saida: &Path, compressao: Compressao) -> ResultadoC
     Ok(())
 }
 
-fn converter_iso(cue: &Path, saida: &Path) -> ResultadoCli<()> {
-    let disco = disco::ler_cue(cue)?;
+fn converter_iso(
+    cue: &Path,
+    saida: &Path,
+    audio_experimental: bool,
+    setor_iso: TamanhoSetorIso,
+) -> ResultadoCli<()> {
+    let disco = disco::ler_cue_com_opcoes(cue, audio_experimental)?;
     mostrar_disco(&disco);
     if disco.tem_audio() {
         dizer!("{}", plataforma::AVISO_AUDIO_ISO);
@@ -340,16 +440,17 @@ fn converter_iso(cue: &Path, saida: &Path) -> ResultadoCli<()> {
     let entradas = entradas_do_disco(cue, &disco);
     let relatorio = gravar_atomico(saida, &entradas, |temporario| {
         let mut mostrar = progresso("ISO");
-        iso::escrever_iso(&disco, temporario, &mut mostrar)
+        iso::escrever_iso_com_opcoes(&disco, temporario, setor_iso, &mut mostrar)
     })?;
     for aviso in &relatorio.avisos {
         dizer!("aviso: {aviso}");
     }
     dizer!(
-        "ISO pronto: {} ({} bytes, {} setores de 2048, trilha {})",
+        "ISO pronto: {} ({} bytes, {} setores de {}, trilha {})",
         saida.display(),
         relatorio.bytes_saida,
         relatorio.setores,
+        relatorio.tamanho_setor,
         relatorio.trilha
     );
     dizer!("SHA-1: {}", relatorio.sha1);
@@ -363,7 +464,11 @@ fn converter_iso(cue: &Path, saida: &Path) -> ResultadoCli<()> {
 /// Extrai .cue + .bin protegendo o que já existia: os destinos atuais
 /// são afastados para cópia de segurança e só descartados no sucesso;
 /// em erro, o parcial é apagado e o anterior volta ao lugar.
-fn extrair_protegido(chd_caminho: &Path, saida_cue: &Path) -> ResultadoCli<Vec<String>> {
+fn extrair_protegido(
+    chd_caminho: &Path,
+    saida_cue: &Path,
+    experimental: bool,
+) -> ResultadoCli<Vec<String>> {
     if saida_cue
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
@@ -394,9 +499,15 @@ fn extrair_protegido(chd_caminho: &Path, saida_cue: &Path) -> ResultadoCli<Vec<S
             copias.push((destino.to_path_buf(), copia));
         }
     }
-    match chd::extrair_cue_bin(chd_caminho, saida_cue) {
+    match chd::extrair_cue_bin_com_opcoes(chd_caminho, saida_cue, experimental) {
         Ok(avisos) => {
-            for (_, copia) in &copias {
+            // Permissões do arquivo substituído, como no gravar_atomico.
+            for (original, copia) in &copias {
+                if let Ok(meta) = std::fs::symlink_metadata(copia) {
+                    if !meta.file_type().is_symlink() {
+                        let _ = std::fs::set_permissions(original, meta.permissions());
+                    }
+                }
                 let _ = std::fs::remove_file(copia);
             }
             Ok(avisos)
@@ -508,26 +619,54 @@ fn executar() -> ResultadoCli<()> {
     {
         avisar_versao_cli();
     }
+    // `cue2chd jogo.cue` (associação de arquivo/arrastar para o
+    // ícone): abre a GUI já com o campo preenchido, onde há GUI.
+    if plataforma::TEM_GUI && resto.is_empty() && comando.to_lowercase().ends_with(".cue") {
+        gui::executar_com_caminho(Some(PathBuf::from(&argumentos[0])));
+        return Ok(());
+    }
     match comando.as_str() {
         "gui" => {
-            let (posicionais, _) = separar_argumentos(resto, &[], "cue2chd gui")?;
-            exigir_posicionais(&posicionais, 0, 0, "", "cue2chd gui")?;
-            gui::executar();
+            let sintaxe = "cue2chd gui [jogo.cue]";
+            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            exigir_posicionais(&posicionais, 0, 1, "", sintaxe)?;
+            // Abrir com o CUE2CHD passa o .cue como argumento; outro
+            // posicional continua erro de uso.
+            if let Some(caminho) = posicionais.first() {
+                let eh_cue = caminho
+                    .extension()
+                    .map(|ext| ext.eq_ignore_ascii_case("cue"))
+                    .unwrap_or(false);
+                if !eh_cue {
+                    return Err(ErroCli::uso(format!(
+                        "a GUI abre com um arquivo .cue, não '{}'\nuso: {sintaxe}",
+                        caminho.display()
+                    )));
+                }
+            }
+            gui::executar_com_caminho(posicionais.into_iter().next());
         }
         "info" => {
-            let sintaxe = "cue2chd info <jogo.cue>";
-            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            let sintaxe = "cue2chd info <jogo.cue> [--experimental-audio]";
+            let (posicionais, opcoes) =
+                separar_argumentos(resto, &["--experimental-audio"], sintaxe)?;
             exigir_posicionais(&posicionais, 1, 1, "informe o arquivo .cue", sintaxe)?;
-            let disco = disco::ler_cue(&posicionais[0])?;
+            let disco = disco::ler_cue_com_opcoes(
+                &posicionais[0],
+                opcoes.iter().any(|o| o == "--experimental-audio"),
+            )?;
             mostrar_disco(&disco);
             if disco.tem_audio() {
                 dizer!("aviso: disco com áudio — ISO não carrega as trilhas de áudio; CHD guarda o disco completo");
             }
         }
         "chd" => {
-            let sintaxe = "cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]";
-            let (posicionais, opcoes) = separar_argumentos(resto, &["--sem-compressao"], sintaxe)?;
+            let sintaxe = "cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao] [--experimental-audio] [--subcanal=preservar|gerar|descartar]";
+            let (posicionais, opcoes) = separar_argumentos(resto, OPCOES_CHD, sintaxe)?;
             exigir_posicionais(&posicionais, 1, 2, "informe o arquivo .cue", sintaxe)?;
+            validar_contraditorias(&opcoes, sintaxe)?;
+            avisar_experimentais(&opcoes);
+            let (audio_exp, subcanal, _) = opcoes_das_flags(&opcoes);
             let cue = &posicionais[0];
             let saida = posicionais
                 .get(1)
@@ -541,23 +680,31 @@ fn executar() -> ResultadoCli<()> {
                 } else {
                     Compressao::Cdzl
                 },
+                audio_exp,
+                subcanal,
             )?;
         }
         "iso" => {
-            let sintaxe = "cue2chd iso <jogo.cue> [saida.iso]";
-            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            let sintaxe = "cue2chd iso <jogo.cue> [saida.iso] [--experimental-audio] [--iso-setor=2048|2324|2336]";
+            let (posicionais, opcoes) = separar_argumentos(resto, OPCOES_ISO, sintaxe)?;
             exigir_posicionais(&posicionais, 1, 2, "informe o arquivo .cue", sintaxe)?;
+            validar_contraditorias(&opcoes, sintaxe)?;
+            avisar_experimentais(&opcoes);
+            let (audio_exp, _, setor_iso) = opcoes_das_flags(&opcoes);
             let cue = &posicionais[0];
             let saida = posicionais
                 .get(1)
                 .cloned()
                 .unwrap_or_else(|| cue.with_extension("iso"));
-            converter_iso(cue, &saida)?;
+            converter_iso(cue, &saida, audio_exp, setor_iso)?;
         }
         "ambos" => {
-            let sintaxe = "cue2chd ambos <jogo.cue> [pasta-de-saida]";
-            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            let sintaxe = "cue2chd ambos <jogo.cue> [pasta-de-saida] [opções experimentais]";
+            let (posicionais, opcoes) = separar_argumentos(resto, OPCOES_AMBOS, sintaxe)?;
             exigir_posicionais(&posicionais, 1, 2, "informe o arquivo .cue", sintaxe)?;
+            validar_contraditorias(&opcoes, sintaxe)?;
+            avisar_experimentais(&opcoes);
+            let (audio_exp, subcanal, setor_iso) = opcoes_das_flags(&opcoes);
             let cue = &posicionais[0];
             let base = cue
                 .file_stem()
@@ -585,7 +732,7 @@ fn executar() -> ResultadoCli<()> {
             // Confere tudo antes de gravar qualquer um dos dois: disco
             // sem trilha de dados não pode deixar o CHD pronto e só
             // então falhar no ISO.
-            let disco = disco::ler_cue(cue)?;
+            let disco = disco::ler_cue_com_opcoes(cue, audio_exp)?;
             if disco.primeira_dados().is_none() {
                 return Err(ErroCli::execucao(
                     "este disco não tem trilha de dados: o ISO do \"ambos\" não sairia \
@@ -595,15 +742,33 @@ fn executar() -> ResultadoCli<()> {
             let entradas = entradas_do_disco(cue, &disco);
             validar_saida(&pasta.join(format!("{base}.chd")), &entradas)?;
             validar_saida(&pasta.join(format!("{base}.iso")), &entradas)?;
-            converter_chd(cue, &pasta.join(format!("{base}.chd")), Compressao::Cdzl)?;
-            converter_iso(cue, &pasta.join(format!("{base}.iso")))?;
+            converter_chd(
+                cue,
+                &pasta.join(format!("{base}.chd")),
+                Compressao::Cdzl,
+                audio_exp,
+                subcanal,
+            )?;
+            converter_iso(
+                cue,
+                &pasta.join(format!("{base}.iso")),
+                audio_exp,
+                setor_iso,
+            )?;
         }
         "verificar" => {
-            let sintaxe = "cue2chd verificar <jogo.chd>";
-            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            let sintaxe = "cue2chd verificar <jogo.chd> [--experimental-leitura-chd]";
+            let (posicionais, opcoes) =
+                separar_argumentos(resto, &["--experimental-leitura-chd"], sintaxe)?;
+            let experimental = opcoes.iter().any(|o| o == "--experimental-leitura-chd");
+            if experimental {
+                dizer!(
+                    "experimental: leitura de CHD cdlz/cdfl/lzma e reconstrução sync/ECC ligadas"
+                );
+            }
             exigir_posicionais(&posicionais, 1, 1, "informe o arquivo .chd", sintaxe)?;
             let mut mostrar = progresso("verificando");
-            let relatorio = chd::verificar(&posicionais[0], &mut mostrar)?;
+            let relatorio = chd::verificar_com_opcoes(&posicionais[0], experimental, &mut mostrar)?;
             dizer!("hunks verificados: {}", relatorio.hunks);
             dizer!("SHA-1 dos dados: {}", relatorio.sha1_bruto);
             dizer!("MD5 dos dados:   {}", relatorio.md5_bruto);
@@ -639,15 +804,22 @@ fn executar() -> ResultadoCli<()> {
             }
         }
         "extrair" => {
-            let sintaxe = "cue2chd extrair <jogo.chd> [saida.cue]";
-            let (posicionais, _) = separar_argumentos(resto, &[], sintaxe)?;
+            let sintaxe = "cue2chd extrair <jogo.chd> [saida.cue] [--experimental-leitura-chd]";
+            let (posicionais, opcoes) =
+                separar_argumentos(resto, &["--experimental-leitura-chd"], sintaxe)?;
+            let experimental = opcoes.iter().any(|o| o == "--experimental-leitura-chd");
+            if experimental {
+                dizer!(
+                    "experimental: leitura de CHD cdlz/cdfl/lzma e reconstrução sync/ECC ligadas"
+                );
+            }
             exigir_posicionais(&posicionais, 1, 2, "informe o arquivo .chd", sintaxe)?;
             let chd_caminho = &posicionais[0];
             let saida = posicionais
                 .get(1)
                 .cloned()
                 .unwrap_or_else(|| chd_caminho.with_extension("cue"));
-            for aviso in extrair_protegido(chd_caminho, &saida)? {
+            for aviso in extrair_protegido(chd_caminho, &saida, experimental)? {
                 dizer!("{aviso}");
             }
         }
@@ -677,7 +849,11 @@ fn main() -> ExitCode {
     match executar() {
         Ok(()) => ExitCode::SUCCESS,
         Err(erro) => {
-            let _ = writeln!(std::io::stderr().lock(), "erro: {}", erro.mensagem);
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "erro: {}",
+                texto_terminal_seguro(&erro.mensagem)
+            );
             ExitCode::from(erro.codigo)
         }
     }

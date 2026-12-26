@@ -33,6 +33,13 @@ foreach ($ferramenta in @("cargo", "rustc")) {
 
 Push-Location $raiz
 try {
+    # .cargo/config.toml do projeto com build.target/target-dir
+    # mudaria onde o cargo grava sem este script saber.
+    foreach ($config in @(".cargo\config.toml", ".cargo\config")) {
+        if ((Test-Path $config) -and (Select-String -Path $config -Pattern '^\s*(target|target-dir)\s*=')) {
+            throw "$config define target/target-dir: este script nao le essa configuracao (use CARGO_BUILD_TARGET/CARGO_TARGET_DIR no ambiente ou remova a linha)"
+        }
+    }
     $hostRust = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
     $alvo = if ($env:CARGO_BUILD_TARGET) { $env:CARGO_BUILD_TARGET } else { $hostRust }
     if ($alvo -notmatch 'windows') {
@@ -46,12 +53,15 @@ try {
         default   { $arqBruta }
     }
 
+    # CARGO_TARGET_DIR muda onde o cargo grava: ignorar a variavel
+    # fazia o script falhar ou copiar um .exe velho de target\.
+    $pastaTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
     if ($env:CARGO_BUILD_TARGET) {
         cargo build --release --target $alvo
-        $binario = "target\$alvo\release\cue2chd.exe"
+        $binario = "$pastaTarget\$alvo\release\cue2chd.exe"
     } else {
         cargo build --release
-        $binario = "target\release\cue2chd.exe"
+        $binario = "$pastaTarget\release\cue2chd.exe"
     }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release falhou com codigo $LASTEXITCODE (veja as mensagens acima)"
@@ -111,24 +121,29 @@ try {
             }
             return $false
         }
+        $componente = if ($arqCruzada -eq "arm64") { "MSVC v143 - VS 2022 C++ ARM64 build tools" } else { "MSVC v143 - VS 2022 C++ x64/x86 build tools" }
         if ($instalados -contains $alvoCruzado -and -not (Testar-LinkerCruzado $arqCruzada)) {
-            Write-Warning "Alvo $alvoCruzado instalado, mas o linker $arqCruzada do Visual Studio nao foi encontrado: o .exe $arqCruzada NAO foi gerado. Instale pelo Visual Studio Installer o componente 'MSVC v143 - VS 2022 C++ ARM64 build tools' (e o Windows SDK) e rode este script de novo. O .exe nativo abaixo esta pronto e nao foi afetado."
+            Write-Warning "Alvo $alvoCruzado instalado, mas o linker $arqCruzada do Visual Studio nao foi encontrado: o .exe $arqCruzada NAO foi gerado. Instale pelo Visual Studio Installer o componente '$componente' (e o Windows SDK) e rode este script de novo. O .exe nativo abaixo esta pronto e nao foi afetado."
         } elseif ($instalados -contains $alvoCruzado) {
             Write-Host ""
             Write-Host "Alvo cruzado $alvoCruzado instalado e linker $arqCruzada encontrado: compilando tambem o .exe $arqCruzada..."
             cargo build --release --target $alvoCruzado
-            $binarioCruzado = "target\$alvoCruzado\release\cue2chd.exe"
+            $binarioCruzado = "$pastaTarget\$alvoCruzado\release\cue2chd.exe"
             if ($LASTEXITCODE -eq 0 -and (Test-Path $binarioCruzado)) {
                 $nomeCruzado = "cue2chd-$versao-windows-$arqCruzada.exe"
                 Copiar-ParaDist $binarioCruzado $nomeCruzado
             } else {
-                Write-Warning "A compilacao cruzada $alvoCruzado falhou (codigo $LASTEXITCODE): o .exe $arqCruzada NAO foi gerado. Alem do alvo do Rust, ela precisa do linker $arqCruzada do Visual Studio (instalador do VS, componente 'MSVC v143 - VS 2022 C++ ARM64 build tools'). O .exe nativo abaixo esta pronto."
+                Write-Warning "A compilacao cruzada $alvoCruzado falhou (codigo $LASTEXITCODE): o .exe $arqCruzada NAO foi gerado. Alem do alvo do Rust, ela precisa do linker $arqCruzada do Visual Studio (instalador do VS, componente '$componente'). O .exe nativo abaixo esta pronto."
             }
+        } elseif (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Write-Host ""
+            Write-Host "rustup nao encontrado: sem ele nao da para instalar o alvo cruzado $alvoCruzado."
+            Write-Host "Instale o Rust pelo rustup (https://rustup.rs) para gerar tambem o .exe $arqCruzada."
         } else {
             Write-Host ""
             Write-Host "Para gerar tambem o .exe $arqCruzada (compilacao cruzada), instale o alvo:"
             Write-Host "  rustup target add $alvoCruzado"
-            Write-Host "e rode este script de novo (tambem e preciso o linker $arqCruzada do Visual Studio)."
+            Write-Host "e rode este script de novo (tambem e preciso o linker $arqCruzada do Visual Studio, componente '$componente')."
         }
     }
 
@@ -144,7 +159,7 @@ try {
         Write-Host "Obs.: o .exe cruzado so e confirmado executando numa maquina $arqCruzada de verdade."
     }
     Write-Host "Dependencias dinamicas: somente DLLs do proprio Windows"
-    Write-Host "(kernel32/user32/gdi32/comctl32 e runtime do sistema; nada para instalar)."
+    Write-Host "(kernel32/user32/gdi32/comctl32/comdlg32/shell32 e runtime do sistema; nada para instalar)."
 } finally {
     Pop-Location
 }

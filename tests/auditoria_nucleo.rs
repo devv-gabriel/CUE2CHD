@@ -19,14 +19,19 @@
 use conversor_cue_bin::chd::{self, Compressao};
 use conversor_cue_bin::conversao::{self, Formato};
 use conversor_cue_bin::deflate;
-use conversor_cue_bin::disco::{self, Disco, TipoTrilha, Trilha};
+use conversor_cue_bin::disco::{self, Disco, OrigemTrilha, TipoTrilha, Trilha};
 use conversor_cue_bin::hash::{crc16_ccitt, crc16_ccitt_parcial, hex, sha1, Md5, Sha1};
 use conversor_cue_bin::iso;
 use std::path::{Path, PathBuf};
 
 fn pasta_teste(nome: &str) -> PathBuf {
-    let pasta =
-        std::env::temp_dir().join(format!("cue2chd-auditoria-{nome}-{}", std::process::id()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
+    let numero = CONTADOR.fetch_add(1, Ordering::Relaxed);
+    let pasta = std::env::temp_dir().join(format!(
+        "cue2chd-auditoria-{nome}-{}-{numero}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&pasta);
     std::fs::create_dir_all(&pasta).unwrap();
     pasta
@@ -526,6 +531,7 @@ fn disco_manual_invalido_nao_da_panic() {
         pregap: 0,
         pregap_fisico: false,
         postgap: 0,
+        origem: OrigemTrilha::Binario,
     };
     std::fs::write(pasta.join("jogo.bin"), vec![0u8; 2352 * 10]).unwrap();
     // Aritmética saturante nos totais públicos.
@@ -729,4 +735,437 @@ fn validar_iso_lixo() {
     let linhas = iso::validar_iso(&pasta.join("pequeno.iso")).unwrap();
     assert!(linhas.iter().any(|l| l.contains("não é múltiplo")));
     assert!(iso::validar_iso(&pasta.join("nao-existe.iso")).is_err());
+}
+
+/// Regressões da auditoria pré-lançamento (26/12/2026, sobre a 1.3.0
+/// estável): cada defeito abaixo foi reproduzido antes da correção.
+
+#[test]
+fn cue_latin1_com_acento_no_nome_do_bin() {
+    // CUE antigo em Latin-1: from_utf8_lossy trocava o acento por
+    // U+FFFD e o BIN não era encontrado.
+    let pasta = pasta_teste("cue-latin1");
+    std::fs::write(pasta.join("jogo ção.bin"), vec![0u8; 2352 * 20]).unwrap();
+    let cue: Vec<u8> =
+        "FILE \"jogo ção.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+            .chars()
+            .map(|c| c as u8) // Latin-1: ç/ã viram um byte só
+            .collect();
+    std::fs::write(pasta.join("jogo.cue"), cue).unwrap();
+    let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+    assert_eq!(disco.trilhas.len(), 1);
+    assert_eq!(disco.trilhas[0].quadros, 20);
+}
+
+#[cfg(unix)]
+#[test]
+fn parcial_com_link_plantado_nao_sobrescreve_vitima() {
+    // O nome do parcial é previsível (.nome.parcial-<pid>): link
+    // plantado nele era seguido e a conversão sobrescrevia o arquivo
+    // apontado, entregando a saída como link para a vítima.
+    let pasta = disco_valido("parcial-link");
+    let vitima = pasta.join("vitima.txt");
+    std::fs::write(&vitima, b"NAO APAGAR").unwrap();
+    let destino = pasta.join("saida.chd");
+    let parcial_plantado = pasta.join(format!(".saida.chd.parcial-{}", std::process::id()));
+    std::os::unix::fs::symlink(&vitima, &parcial_plantado).unwrap();
+    let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+    chd::escrever_chd(&disco, &destino, Compressao::Cdzl, &mut |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(&vitima).unwrap(), b"NAO APAGAR");
+    assert!(
+        !std::fs::symlink_metadata(&destino)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "a saída não pode ser link para a vítima"
+    );
+    let verificacao = chd::verificar(&destino, &mut |_, _| {}).unwrap();
+    assert!(verificacao.hashes_conferem);
+}
+
+#[test]
+fn gui_ambos_sem_trilha_de_dados_nao_grava_chd() {
+    // "Ambos" da GUI num disco só de áudio gravava o CHD e só então
+    // falhava no ISO: sucesso parcial reportado como erro.
+    let pasta = pasta_teste("gui-ambos-audio");
+    std::fs::write(pasta.join("musica.bin"), vec![0u8; 2352 * 40]).unwrap();
+    std::fs::write(
+        pasta.join("musica.cue"),
+        "FILE \"musica.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let erro = conversao::converter(
+        &pasta.join("musica.cue"),
+        Formato::Ambos,
+        false,
+        &mut |_| {},
+        &mut |_, _| {},
+    )
+    .unwrap_err();
+    assert!(erro.contains("nada foi gravado"), "erro: {erro}");
+    assert!(!pasta.join("musica.chd").exists());
+    assert!(!pasta.join("musica.iso").exists());
+}
+
+#[test]
+fn rotulo_e_metadado_sem_escape_ansi() {
+    // Rótulo ISO / metadado CHD com ESC injetava sequência ANSI no
+    // terminal de quem converte ou roda info-chd.
+    let pasta = pasta_teste("ansi");
+    let mut iso_bytes = vec![0u8; 2048 * 20];
+    let pvd = 16 * 2048;
+    iso_bytes[pvd] = 1;
+    iso_bytes[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+    iso_bytes[pvd + 40..pvd + 49].copy_from_slice(b"\x1b[31mEVIL");
+    let term = 17 * 2048;
+    iso_bytes[term] = 255;
+    iso_bytes[term + 1..term + 6].copy_from_slice(b"CD001");
+    std::fs::write(pasta.join("a.iso"), &iso_bytes).unwrap();
+    let linhas = iso::validar_iso(&pasta.join("a.iso")).unwrap();
+    assert!(
+        linhas.iter().all(|l| !l.contains('\u{1b}')),
+        "rótulo com ESC vazou: {linhas:?}"
+    );
+    // Metadado: troca um byte do texto CHT2 por ESC (mesmo tamanho).
+    let (pasta_chd, mut bytes) = chd_valido("ansi-chd");
+    let posicao = bytes
+        .windows(6)
+        .position(|j| j == b"TRACK:")
+        .expect("metadado CHT2");
+    bytes[posicao] = 0x1b;
+    std::fs::write(pasta_chd.join("ansi.chd"), &bytes).unwrap();
+    let info = chd::informacoes(&pasta_chd.join("ansi.chd")).unwrap();
+    assert!(
+        info.metadados.iter().all(|m| !m.contains('\u{1b}')),
+        "metadado com ESC vazou: {:?}",
+        info.metadados
+    );
+}
+
+#[test]
+fn escape_ansi_cue_tag_codec_e_metadado() {
+    // Frente 1 (26/12/2026): o ESC já era barrado no texto do
+    // metadado e no rótulo ISO, mas vazava pelo comando CUE
+    // desconhecido, nome de FILE, tipo/tempo da trilha, tag do
+    // metadado, codec do cabeçalho e texto do metadado em erro.
+    let pasta = pasta_teste("ansi-frente1");
+    std::fs::write(pasta.join("jogo.bin"), vec![0u8; 2352 * 40]).unwrap();
+    std::fs::write(
+        pasta.join("esc.cue"),
+        b"\x1b[31mEVIL resto\nFILE \"jogo.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let disco = disco::ler_cue(&pasta.join("esc.cue")).unwrap();
+    assert!(
+        disco.avisos.iter().all(|a| !a.contains('\u{1b}')),
+        "aviso com ESC: {:?}",
+        disco.avisos
+    );
+    for cue in [
+        &b"FILE \"\x1b[31mEVIL.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"[..],
+        b"FILE \"jogo.bin\" BINARY\n  TRACK 01 \x1b[31mEVIL\n    INDEX 01 00:00:00\n",
+        b"FILE \"jogo.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 \x1b[31mEVIL\n",
+    ] {
+        std::fs::write(pasta.join("esc.cue"), cue).unwrap();
+        let erro = disco::ler_cue(&pasta.join("esc.cue")).unwrap_err();
+        assert!(!erro.contains('\u{1b}'), "erro com ESC: {erro:?}");
+    }
+    // Tag do metadado e codec do cabeçalho com ESC.
+    let (pasta_chd, valido) = chd_valido("ansi-tag-codec");
+    let metaoff = u64::from_be_bytes(valido[48..56].try_into().unwrap()) as usize;
+    let mut bytes = valido.clone();
+    bytes[metaoff..metaoff + 4].copy_from_slice(b"\x1b[3m");
+    std::fs::write(pasta_chd.join("tag.chd"), &bytes).unwrap();
+    let info = chd::informacoes(&pasta_chd.join("tag.chd")).unwrap();
+    assert!(
+        info.metadados.iter().all(|m| !m.contains('\u{1b}')),
+        "tag com ESC: {:?}",
+        info.metadados
+    );
+    let mut bytes = valido.clone();
+    bytes[16..20].copy_from_slice(b"\x1b[3m");
+    std::fs::write(pasta_chd.join("codec.chd"), &bytes).unwrap();
+    let info = chd::informacoes(&pasta_chd.join("codec.chd")).unwrap();
+    assert!(
+        info.codecs.iter().all(|c| !c.contains('\u{1b}')),
+        "codec com ESC: {:?}",
+        info.codecs
+    );
+    let erro = match chd::verificar(&pasta_chd.join("codec.chd"), &mut |_, _| {}) {
+        Ok(_) => panic!("codec com ESC devia falhar"),
+        Err(erro) => erro,
+    };
+    assert!(!erro.contains('\u{1b}'), "erro com ESC: {erro:?}");
+    // Texto do metadado em mensagem de erro da extração.
+    let dados = chd_com_primeiro_metadado(
+        &valido,
+        b"TRACK:1 TYPE:MODE2_RAW SUBTYPE:NONE FRAMES:\x1b[31m PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0",
+    );
+    std::fs::write(pasta_chd.join("meta.chd"), &dados).unwrap();
+    let erro =
+        chd::extrair_cue_bin(&pasta_chd.join("meta.chd"), &pasta_chd.join("meta.cue")).unwrap_err();
+    assert!(!erro.contains('\u{1b}'), "erro com ESC: {erro:?}");
+}
+
+#[test]
+fn metadados_sobrepostos_nao_amplificam_memoria() {
+    // Cadeia de metadados apontando para dentro dos próprios dados:
+    // arquivo de ~1 MB declarando centenas de metadados de ~1 MB
+    // cada fazia o programa guardar centenas de MB (com 10 mil
+    // metadados num arquivo de 2 MB, abortava por falta de memória).
+    let pasta = pasta_teste("meta-amplifica");
+    let n = 200usize;
+    let total = 124 + n * 16 + 1_000_000;
+    let mut dados = vec![0u8; total];
+    dados[0..8].copy_from_slice(b"MComprHD");
+    dados[8..12].copy_from_slice(&124u32.to_be_bytes());
+    dados[12..16].copy_from_slice(&5u32.to_be_bytes());
+    dados[32..40].copy_from_slice(&(2448u64 * 8).to_be_bytes());
+    dados[40..48].copy_from_slice(&124u64.to_be_bytes());
+    dados[48..56].copy_from_slice(&124u64.to_be_bytes());
+    dados[56..60].copy_from_slice(&19584u32.to_be_bytes());
+    dados[60..64].copy_from_slice(&2448u32.to_be_bytes());
+    for i in 0..n {
+        let pos = 124 + i * 16;
+        dados[pos..pos + 4].copy_from_slice(b"XXXX");
+        let comprimento = total - (pos + 16);
+        dados[pos + 5..pos + 8].copy_from_slice(&(comprimento as u32).to_be_bytes()[1..]);
+        let proximo = if i + 1 < n { pos + 16 } else { 0 };
+        dados[pos + 8..pos + 16].copy_from_slice(&(proximo as u64).to_be_bytes());
+    }
+    std::fs::write(pasta.join("amplifica.chd"), &dados).unwrap();
+    let erro = match chd::informacoes(&pasta.join("amplifica.chd")) {
+        Ok(_) => panic!("metadados sobrepostos deviam falhar"),
+        Err(erro) => erro,
+    };
+    assert!(erro.contains("metadados"), "erro: {erro}");
+}
+
+#[test]
+fn chd_logico_zero_e_divergente_dos_metadados() {
+    let pasta = disco_valido("logico-divergente");
+    let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+    let destino = pasta.join("jogo.chd");
+    chd::escrever_chd(&disco, &destino, Compressao::Nenhuma, &mut |_, _| {}).unwrap();
+    let valido = std::fs::read(&destino).unwrap();
+    // Lógico zerado "verificava" com sucesso (0 hunks, sem hashes).
+    let mut bytes = valido.clone();
+    bytes[32..40].copy_from_slice(&0u64.to_be_bytes());
+    std::fs::write(pasta.join("zero.chd"), &bytes).unwrap();
+    assert!(chd::verificar(&pasta.join("zero.chd"), &mut |_, _| {}).is_err());
+    assert!(chd::informacoes(&pasta.join("zero.chd")).is_err());
+    // Lógico não múltiplo do quadro: extração escrevia quadros além
+    // do tamanho lógico declarado.
+    let mut bytes = valido.clone();
+    bytes[32..40].copy_from_slice(&(2448u64 * 8 + 100).to_be_bytes());
+    std::fs::write(pasta.join("quebrado.chd"), &bytes).unwrap();
+    let erro =
+        chd::extrair_cue_bin(&pasta.join("quebrado.chd"), &pasta.join("quebrado.cue")).unwrap_err();
+    assert!(erro.contains("múltiplo"), "erro: {erro}");
+    assert!(!pasta.join("quebrado.bin").exists());
+    // Lógico maior que as trilhas: extrai as trilhas e avisa.
+    let mut bytes = valido;
+    bytes[32..40].copy_from_slice(&(2448u64 * 400).to_be_bytes());
+    std::fs::write(pasta.join("maior.chd"), &bytes).unwrap();
+    let avisos = chd::extrair_cue_bin(&pasta.join("maior.chd"), &pasta.join("maior.cue")).unwrap();
+    assert!(
+        avisos.iter().any(|a| a.contains("tamanho lógico")),
+        "avisos: {avisos:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_nao_trava_leitura() {
+    // Abrir FIFO trava esperando quem escreva: arquivo comum tem de
+    // ser conferido antes de abrir (CHD, ISO, setor bruto).
+    let pasta = pasta_teste("fifo");
+    for nome in ["f.chd", "f.iso", "f.bin"] {
+        let caminho = pasta.join(nome);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&caminho)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    assert!(chd::verificar(&pasta.join("f.chd"), &mut |_, _| {}).is_err());
+    assert!(chd::informacoes(&pasta.join("f.chd")).is_err());
+    assert!(iso::validar_iso(&pasta.join("f.iso")).is_err());
+    let trilha = Trilha {
+        numero: 1,
+        tipo: TipoTrilha::Modo2Raw,
+        tamanho_setor: 2352,
+        arquivo: pasta.join("f.bin"),
+        inicio_no_arquivo: 0,
+        quadros: 10,
+        pregap: 0,
+        pregap_fisico: false,
+        postgap: 0,
+        origem: OrigemTrilha::Binario,
+    };
+    assert!(disco::ler_setor_bruto(&trilha, 0).is_err());
+}
+
+#[test]
+fn nome_de_destino_longo_e_permissoes_preservadas() {
+    let pasta = disco_valido("nome-longo");
+    let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+    // Nome perto do limite do sistema de arquivos: o parcial
+    // ".nome.parcial-<pid>" estourava e a conversão falhava.
+    let destino = pasta.join(format!("{}.chd", "a".repeat(250)));
+    chd::escrever_chd(&disco, &destino, Compressao::Cdzl, &mut |_, _| {}).unwrap();
+    assert!(destino.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let destino = pasta.join("privado.chd");
+        std::fs::write(&destino, b"antigo").unwrap();
+        std::fs::set_permissions(&destino, std::fs::Permissions::from_mode(0o600)).unwrap();
+        chd::escrever_chd(&disco, &destino, Compressao::Cdzl, &mut |_, _| {}).unwrap();
+        let modo = std::fs::metadata(&destino).unwrap().permissions().mode() & 0o777;
+        assert_eq!(modo, 0o600, "permissões do destino substituído");
+    }
+}
+
+#[test]
+fn pregap_e_postgap_gigantes_recusados() {
+    // PREGAP 999999:00:00 ia parar no metadado do CHD.
+    let pasta = pasta_teste("gap-gigante");
+    std::fs::write(pasta.join("jogo.bin"), vec![0u8; 2352 * 40]).unwrap();
+    for comando in ["PREGAP 999999:00:00", "POSTGAP 999999:00:00"] {
+        std::fs::write(
+            pasta.join("jogo.cue"),
+            format!(
+                "FILE \"jogo.bin\" BINARY\n  TRACK 01 MODE2/2352\n    {comando}\n    INDEX 01 00:00:00\n"
+            ),
+        )
+        .unwrap();
+        let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+        assert!(
+            chd::escrever_chd(
+                &disco,
+                &pasta.join("jogo.chd"),
+                Compressao::Cdzl,
+                &mut |_, _| {}
+            )
+            .is_err(),
+            "{comando} devia ser recusado"
+        );
+        assert!(!pasta.join("jogo.chd").exists());
+    }
+    // E na volta: metadado com PREGAP gigante não vira CUE absurdo.
+    let (pasta_chd, valido) = chd_valido("gap-meta");
+    let dados = chd_com_primeiro_metadado(
+        &valido,
+        b"TRACK:1 TYPE:MODE2_RAW SUBTYPE:NONE FRAMES:200 PREGAP:999999999 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0",
+    );
+    std::fs::write(pasta_chd.join("gap.chd"), &dados).unwrap();
+    assert!(chd::extrair_cue_bin(&pasta_chd.join("gap.chd"), &pasta_chd.join("gap.cue")).is_err());
+    assert!(!pasta_chd.join("gap.bin").exists());
+}
+
+#[test]
+fn mapa_huffman_sobrescrito_recusado() {
+    // Três símbolos de comprimento 1 (Kraft 3/2): códigos colidem.
+    let pasta = pasta_teste("mapa-sobrescrito");
+    let mut bits: Vec<u8> = Vec::new();
+    let mut escrever = |valor: u32, quantidade: u32| {
+        for i in (0..quantidade).rev() {
+            bits.push(((valor >> i) & 1) as u8);
+        }
+    };
+    // Comprimentos [1,1,1,0,...]: 1 literal é escape (1,1); zeros
+    // são escape (1,0,10) = 13 repetições de 0.
+    for _ in 0..3 {
+        escrever(1, 4);
+        escrever(1, 4);
+    }
+    escrever(1, 4);
+    escrever(0, 4);
+    escrever(10, 4);
+    escrever(0, 4); // tipo do hunk (nunca chega lá)
+    while bits.len() % 8 != 0 {
+        bits.push(0);
+    }
+    let fluxo: Vec<u8> = bits
+        .chunks(8)
+        .map(|c| c.iter().fold(0u8, |acc, &b| (acc << 1) | b))
+        .collect();
+    let mut mapa = Vec::new();
+    mapa.extend_from_slice(&(fluxo.len() as u32).to_be_bytes());
+    mapa.extend_from_slice(&124u64.to_be_bytes()[2..]);
+    mapa.extend_from_slice(&0u16.to_be_bytes());
+    mapa.extend_from_slice(&[15, 0, 0, 0]);
+    mapa.extend_from_slice(&fluxo);
+    let mut cabecalho = vec![0u8; 124];
+    cabecalho[0..8].copy_from_slice(b"MComprHD");
+    cabecalho[8..12].copy_from_slice(&124u32.to_be_bytes());
+    cabecalho[12..16].copy_from_slice(&5u32.to_be_bytes());
+    cabecalho[16..20].copy_from_slice(b"cdzl");
+    cabecalho[32..40].copy_from_slice(&19584u64.to_be_bytes());
+    cabecalho[40..48].copy_from_slice(&124u64.to_be_bytes());
+    cabecalho[56..60].copy_from_slice(&19584u32.to_be_bytes());
+    cabecalho[60..64].copy_from_slice(&2448u32.to_be_bytes());
+    cabecalho.extend_from_slice(&mapa);
+    let erro = verificar_bytes(&pasta, "sobrescrito.chd", &cabecalho).unwrap_err();
+    assert!(erro.contains("sobrescritos"), "erro: {erro}");
+}
+
+#[test]
+fn deflate_fluxos_do_zlib() {
+    // Fluxos crus gerados pelo zlib (biblioteca de referência):
+    // bloco fixo, bloco dinâmico e bloco gravado.
+    let de_hex = |texto: &str| -> Vec<u8> {
+        (0..texto.len() / 2)
+            .map(|i| u8::from_str_radix(&texto[i * 2..i * 2 + 2], 16).unwrap())
+            .collect()
+    };
+    let esperado: Vec<u8> = b"abcabcabc"
+        .repeat(50)
+        .into_iter()
+        .chain(vec![0u8; 200])
+        .collect();
+    let fixo = de_hex("4b4c4a4e1c454319310c130000");
+    assert_eq!(
+        deflate::descomprimir(&fixo, Some(esperado.len())).unwrap(),
+        esperado
+    );
+    let mut gravado = vec![1u8];
+    gravado.extend_from_slice(&(esperado.len() as u16).to_le_bytes());
+    gravado.extend_from_slice(&(!(esperado.len() as u16)).to_le_bytes());
+    gravado.extend_from_slice(&esperado);
+    assert_eq!(
+        deflate::descomprimir(&gravado, Some(esperado.len())).unwrap(),
+        esperado
+    );
+    let texto = "O rato roeu a roupa do rei de Roma e o gato comeu o rato. ".repeat(80);
+    let dinamico = de_hex("edcbc10980301044d156a6025b09d8c16216f1104682e93fd132e49f8681ff8a7a3c56770ec59a7187eafa79a9a676b750ca3adfe8705b953fb1a92091482412894422914824128944227f2027");
+    assert_eq!(
+        deflate::descomprimir(&dinamico, Some(texto.len())).unwrap(),
+        texto.as_bytes()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn saida_hardlink_da_entrada_recusada() {
+    // Saída como link físico (hardlink) do BIN: o rename substituía
+    // a entrada sem aviso, apesar da promessa de nunca sobrescrevê-la.
+    let pasta = disco_valido("hardlink");
+    let disco = disco::ler_cue(&pasta.join("jogo.cue")).unwrap();
+    std::fs::hard_link(pasta.join("jogo.bin"), pasta.join("saida.chd")).unwrap();
+    assert!(disco::mesmo_arquivo(
+        &pasta.join("saida.chd"),
+        &pasta.join("jogo.bin")
+    ));
+    let antes = std::fs::read(pasta.join("jogo.bin")).unwrap();
+    assert!(chd::escrever_chd(
+        &disco,
+        &pasta.join("saida.chd"),
+        Compressao::Cdzl,
+        &mut |_, _| {}
+    )
+    .is_err());
+    assert_eq!(std::fs::read(pasta.join("jogo.bin")).unwrap(), antes);
+    assert_eq!(std::fs::read(pasta.join("saida.chd")).unwrap(), antes);
 }

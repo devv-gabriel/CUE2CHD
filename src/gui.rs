@@ -33,13 +33,19 @@ mod janela;
 
 /// Abre a GUI nativa desta versão-sistema (Windows/Linux/macOS).
 /// Nos demais sistemas, explica que é a versão CLI.
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn executar() {
-    janela::executar();
+    executar_com_caminho(None);
+}
+
+/// Idem, já com um `.cue` preenchido no campo (abrir com o CUE2CHD,
+/// arrastar para o ícone, `cue2chd gui jogo.cue`, `cue2chd jogo.cue`).
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub fn executar_com_caminho(caminho: Option<std::path::PathBuf>) {
+    janela::executar_com_caminho(caminho);
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn executar() {
+pub fn executar_com_caminho(caminho: Option<std::path::PathBuf>) {
     use crate::plataforma;
     use crate::{NOME, VERSAO};
     println!("{NOME} {VERSAO} — conversor CUE/BIN para CHD e ISO");
@@ -47,6 +53,9 @@ pub fn executar() {
     println!();
     println!("{}", plataforma::TABELA_PLATAFORMAS);
     println!();
+    if let Some(caminho) = caminho {
+        println!("Arquivo recebido: {}", caminho.display());
+    }
     println!("Neste sistema não há GUI: use a CLI completa, por exemplo:");
     println!("  cue2chd ambos jogo.cue");
     println!("  cue2chd ajuda");

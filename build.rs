@@ -25,8 +25,12 @@
 //! truncada, deslocamento fora do arquivo, tipo diferente de ícone ou
 //! imagem que não é PNG/DIB abortam a compilação com mensagem clara,
 //! em vez de gerar um `.res` inválido ou estourar com pânico de índice.
-//! Limite conhecido: o `.res` é ligado pelo linker do alvo Windows
-//! (validado no alvo MSVC); alvo Windows-GNU não foi validado aqui.
+//! O `.res` é ligado pelo linker do alvo Windows: conferido ligando
+//! nos alvos Windows-GNU/MinGW (llvm-mingw, `x86_64` e `aarch64`
+//! `-pc-windows-gnullvm`: RT_ICON em 7 tamanhos + RT_GROUP_ICON no
+//! executável, só DLLs do Windows) e no `cargo check` dos alvos MSVC
+//! x86-64/ARM64. Abrir o `.exe` num Windows de verdade continua sendo
+//! a confirmação final (ícone no Explorer, janela, diálogo).
 
 use std::path::PathBuf;
 
@@ -101,6 +105,11 @@ fn gerar_res(ico: &[u8]) -> Result<Vec<u8>, String> {
     if quantidade == 0 {
         return Err("nenhuma imagem no ícone".into());
     }
+    // IDs de recurso são u16 a partir de 1: quantidade absurda
+    // transbordaria o id (e nenhum ícone real passa de dezenas).
+    if quantidade > 256 {
+        return Err(format!("quantidade absurda de imagens: {quantidade}"));
+    }
     let fim_diretorio = 6usize
         .checked_add(
             quantidade
@@ -148,6 +157,29 @@ fn gerar_res(ico: &[u8]) -> Result<Vec<u8>, String> {
         }
         let imagem = &ico[deslocamento..fim];
         let eh_png = imagem.starts_with(b"\x89PNG\r\n\x1a\n");
+        if eh_png {
+            // O PNG precisa ter o tamanho que o diretório anuncia
+            // (byte 0 = 256): divergência gera ícone quebrado no
+            // Explorer sem erro de compilação.
+            let largura_png = ler_u32(imagem, 16).map(u32::from_be)?;
+            let altura_png = ler_u32(imagem, 20).map(u32::from_be)?;
+            let largura_esperada = if ico[base] == 0 {
+                256
+            } else {
+                ico[base] as u32
+            };
+            let altura_esperada = if ico[base + 1] == 0 {
+                256
+            } else {
+                ico[base + 1] as u32
+            };
+            if largura_png != largura_esperada || altura_png != altura_esperada {
+                return Err(format!(
+                    "imagem {}: PNG de {largura_png}x{altura_png} mas o diretório anuncia {largura_esperada}x{altura_esperada}",
+                    i + 1
+                ));
+            }
+        }
         // DIB (BMP sem cabeçalho de arquivo): primeiro u32 é o tamanho
         // do BITMAPINFOHEADER (40, 108 ou 124 nas variantes usuais).
         let eh_dib = matches!(ler_u32(imagem, 0), Ok(40 | 108 | 124));

@@ -28,6 +28,15 @@ erro() {
 command -v cargo >/dev/null 2>&1 || erro "cargo não encontrado no PATH: instale o Rust estável (https://rustup.rs) e tente de novo"
 command -v rustc >/dev/null 2>&1 || erro "rustc não encontrado no PATH: instale o Rust estável (https://rustup.rs) e tente de novo"
 
+# .cargo/config.toml do projeto com build.target/target-dir mudaria
+# onde o cargo grava sem este script saber: ele copiaria binário
+# velho ou falharia sem explicar. Recusa clara em vez disso.
+for config in .cargo/config.toml .cargo/config; do
+  if [ -f "$config" ] && grep -Eq '^[[:space:]]*(target|target-dir)[[:space:]]*=' "$config"; then
+    erro "$config define target/target-dir: este script não lê essa configuração (use CARGO_BUILD_TARGET/CARGO_TARGET_DIR no ambiente ou remova a linha)"
+  fi
+done
+
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$HOST" ] || erro "não consegui descobrir o alvo do rustc (rustc -vV sem linha host:)"
 ALVO=${CARGO_BUILD_TARGET:-$HOST}
@@ -57,12 +66,16 @@ if [ "$SISTEMA" = linux ]; then
   done
 fi
 
+# CARGO_TARGET_DIR muda onde o cargo grava: ignorar a variável fazia o
+# script falhar ("terminou sem gerar") ou, pior, copiar um binário
+# velho de target/ com nome da versão nova.
+PASTA_TARGET=${CARGO_TARGET_DIR:-target}
 if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
   cargo build --release --target "$ALVO" || erro "cargo build --release --target $ALVO falhou (veja as mensagens acima)"
-  BINARIO="target/$ALVO/release/cue2chd"
+  BINARIO="$PASTA_TARGET/$ALVO/release/cue2chd"
 else
   cargo build --release || erro "cargo build --release falhou (veja as mensagens acima)"
-  BINARIO="target/release/cue2chd"
+  BINARIO="$PASTA_TARGET/release/cue2chd"
 fi
 [ -f "$BINARIO" ] || erro "compilação terminou sem gerar $BINARIO"
 
@@ -77,6 +90,9 @@ trap 'rm -f "$TEMPORARIO" "$TEMPORARIO.dmg"; rm -rf "$TEMPORARIO-pasta"' EXIT IN
 
 # Copia via temporário: dist/ nunca fica com executável parcial.
 copiar_executavel() {
+  # rm antes do cp: nome previsível em dist/ com link plantado era
+  # seguido pelo cp, sobrescrevendo o alvo do link.
+  rm -f "$TEMPORARIO"
   cp "${2:-$BINARIO}" "$TEMPORARIO"
   chmod +x "$TEMPORARIO"
   mv -f "$TEMPORARIO" "dist/$1"
@@ -94,6 +110,7 @@ mostrar_sha256() {
 # Compilação cruzada Linux x86_64 -> ARM64 (e o caminho inverso):
 # só tenta com alvo, linker e libX11 da outra arquitetura presentes;
 # faltando algo, diz o que instalar sem quebrar o executável nativo.
+GEROU_CRUZADO=""
 compilar_cruzado_linux() {
   if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
     echo "CARGO_BUILD_TARGET definido ($ALVO): gerando só esse alvo, sem cruzado extra."
@@ -153,9 +170,10 @@ compilar_cruzado_linux() {
   echo "Compilando também para Linux $ARQ_CRUZADA ($ALVO_CRUZADO)..."
   VAR_LINKER=$(printf 'CARGO_TARGET_%s_LINKER' "$(printf '%s' "$ALVO_CRUZADO" | tr 'a-z-' 'A-Z_')")
   if env "$VAR_LINKER=$LINKER_CRUZADO" cargo build --release --target "$ALVO_CRUZADO"; then
-    BINARIO_CRUZADO="target/$ALVO_CRUZADO/release/cue2chd"
+    BINARIO_CRUZADO="$PASTA_TARGET/$ALVO_CRUZADO/release/cue2chd"
     if [ -f "$BINARIO_CRUZADO" ]; then
       copiar_executavel "$NOME_CRUZADO" "$BINARIO_CRUZADO"
+      GEROU_CRUZADO=$NOME_CRUZADO
       echo "Executável cruzado pronto (Linux $ARQ_CRUZADA .elf — GUI nativa X11 + CLI completa):"
       echo "  dist/$NOME_CRUZADO"
       mostrar_sha256 "$NOME_CRUZADO"
@@ -181,7 +199,9 @@ case "$SISTEMA" in
     echo "  GUI: ./dist/$NOME          CLI: ./dist/$NOME ajuda"
     mostrar_sha256 "$NOME"
     echo "Dependências dinâmicas (só bibliotecas do próprio sistema):"
-    if command -v ldd >/dev/null 2>&1; then
+    if [ "$ALVO" != "$HOST" ]; then
+      echo "  (alvo $ALVO diferente do host $HOST: ldd pulado, ele não lê binário de outra arquitetura)"
+    elif command -v ldd >/dev/null 2>&1; then
       DEPENDENCIAS=$(ldd "dist/$NOME" 2>&1) || DEPENDENCIAS="$DEPENDENCIAS
 (ldd não listou: binário estático ou ldd indisponível)"
       echo "$DEPENDENCIAS"
@@ -193,13 +213,15 @@ case "$SISTEMA" in
     fi
     compilar_cruzado_linux
     echo ""
-    echo "Resumo dos executáveis Linux em dist/:"
-    for arquivo in "cue2chd-$VERSAO-linux-x86_64.elf" "cue2chd-$VERSAO-linux-arm64.elf"; do
-      if [ -f "dist/$arquivo" ]; then
-        echo "  dist/$arquivo"
-        mostrar_sha256 "$arquivo"
-      fi
-    done
+    echo "Resumo dos executáveis Linux gerados nesta execução:"
+    echo "  dist/$NOME"
+    mostrar_sha256 "$NOME"
+    if [ -n "$GEROU_CRUZADO" ]; then
+      echo "  dist/$GEROU_CRUZADO"
+      mostrar_sha256 "$GEROU_CRUZADO"
+    fi
+    # Arquivo da outra arquitetura de execução anterior não entra no
+    # resumo como se fosse novo: ele pode ser de código velho.
     ;;
   macos)
     NOME="cue2chd-$VERSAO-macos-$ARQ"
@@ -213,6 +235,9 @@ case "$SISTEMA" in
     cp "$BINARIO" "$APP_TEMPORARIO/Contents/MacOS/cue2chd"
     chmod +x "$APP_TEMPORARIO/Contents/MacOS/cue2chd"
     cp icones/cue2chd.icns "$APP_TEMPORARIO/Contents/Resources/cue2chd.icns"
+    # Versão mínima do macOS conforme a arquitetura (arm64 só existe
+    # do macOS 11 em diante).
+    if [ "$ARQ" = arm64 ]; then MINIMO_MACOS=11.0; else MINIMO_MACOS=10.13; fi
     cat > "$APP_TEMPORARIO/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -229,6 +254,17 @@ case "$SISTEMA" in
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>$MINIMO_MACOS</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folha CUE</string>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>cue</string><string>CUE</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

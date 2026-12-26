@@ -348,3 +348,111 @@ fn argumento_nao_utf8_nao_entra_em_panico() {
     // Arquivo inexistente é erro de execução (1), nunca pânico (101).
     assert_eq!(codigo(&saida), 1, "{}", texto(&saida));
 }
+
+#[test]
+fn opcao_de_outro_comando_e_contraditoria() {
+    // Frente 1: opção de outro comando era aceita e ignorada em
+    // silêncio; valores contraditórios eram resolvidos por
+    // precedência interna. Ambos são erro de uso (2).
+    let pasta = pasta_teste("flags");
+    criar_discos(&pasta);
+    for argumentos in [
+        vec!["chd", "jogo.cue", "x.chd", "--iso-setor=2324"],
+        vec!["iso", "jogo.cue", "x.iso", "--subcanal=gerar"],
+        vec!["ambos", "jogo.cue", "--sem-compressao"],
+        vec![
+            "chd",
+            "jogo.cue",
+            "x.chd",
+            "--subcanal=gerar",
+            "--subcanal=descartar",
+        ],
+        vec![
+            "iso",
+            "jogo.cue",
+            "x.iso",
+            "--iso-setor=2324",
+            "--iso-setor=2336",
+        ],
+    ] {
+        let args: Vec<&OsStr> = argumentos.iter().map(OsStr::new).collect();
+        let saida = rodar(&pasta, &args);
+        assert_eq!(codigo(&saida), 2, "{argumentos:?}: {}", texto(&saida));
+    }
+    assert!(!pasta.join("x.chd").exists());
+    assert!(!pasta.join("x.iso").exists());
+    // Repetir o mesmo valor continua aceito.
+    let saida = rodar(
+        &pasta,
+        &[
+            OsStr::new("chd"),
+            OsStr::new("jogo.cue"),
+            OsStr::new("ok.chd"),
+            OsStr::new("--sem-compressao"),
+            OsStr::new("--sem-compressao"),
+        ],
+    );
+    assert_eq!(codigo(&saida), 0, "{}", texto(&saida));
+}
+
+#[test]
+fn escape_ansi_nao_vaza_para_o_terminal() {
+    let pasta = pasta_teste("ansi-cli");
+    criar_discos(&pasta);
+    std::fs::write(
+        pasta.join("esc.cue"),
+        b"\x1b[31mEVIL resto\nFILE \"jogo.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let saida = rodar(&pasta, &[OsStr::new("info"), OsStr::new("esc.cue")]);
+    assert_eq!(codigo(&saida), 0, "{}", texto(&saida));
+    assert!(
+        !saida.stdout.contains(&0x1b) && !saida.stderr.contains(&0x1b),
+        "ESC vazou: {}",
+        texto(&saida)
+    );
+    // Comando desconhecido com ESC também não injeta.
+    let saida = rodar(&pasta, &[OsStr::new("\u{1b}[31mEVIL")]);
+    assert_eq!(codigo(&saida), 2, "{}", texto(&saida));
+    assert!(
+        !saida.stdout.contains(&0x1b) && !saida.stderr.contains(&0x1b),
+        "ESC vazou: {}",
+        texto(&saida)
+    );
+}
+
+#[test]
+fn nome_de_saida_longo() {
+    // Destino com nome perto do limite do sistema de arquivos:
+    // o temporário estourava o limite e a conversão falhava.
+    let pasta = pasta_teste("nome-longo-cli");
+    criar_discos(&pasta);
+    let nome = format!("{}.chd", "a".repeat(250));
+    let saida = rodar(
+        &pasta,
+        &[OsStr::new("chd"), OsStr::new("jogo.cue"), OsStr::new(&nome)],
+    );
+    assert_eq!(codigo(&saida), 0, "{}", texto(&saida));
+    assert!(pasta.join(&nome).exists());
+    assert!(temporarios(&pasta).is_empty(), "{:?}", temporarios(&pasta));
+}
+
+#[cfg(unix)]
+#[test]
+fn saida_hardlink_da_entrada_recusada_cli() {
+    let pasta = pasta_teste("hardlink-cli");
+    criar_discos(&pasta);
+    std::fs::hard_link(pasta.join("jogo.bin"), pasta.join("saida.chd")).unwrap();
+    let antes = std::fs::read(pasta.join("jogo.bin")).unwrap();
+    let saida = rodar(
+        &pasta,
+        &[
+            OsStr::new("chd"),
+            OsStr::new("jogo.cue"),
+            OsStr::new("saida.chd"),
+        ],
+    );
+    assert_eq!(codigo(&saida), 1, "{}", texto(&saida));
+    assert_eq!(std::fs::read(pasta.join("jogo.bin")).unwrap(), antes);
+    assert_eq!(std::fs::read(pasta.join("saida.chd")).unwrap(), antes);
+}

@@ -16,7 +16,9 @@
 //! (cue2chd). Em sessão Wayland ela roda via XWayland; sem servidor X
 //! (Wayland puro sem XWayland, ou sem tela), avisa e aponta para a CLI.
 
-use crate::conversao::{self, Formato};
+use crate::conversao::{self, Formato, OpcoesConversao};
+use crate::disco::ModoSubcanal;
+use crate::iso::TamanhoSetorIso;
 use crate::plataforma;
 use crate::{icone, NOME, VERSAO};
 use std::ffi::{CString, OsStr, OsString};
@@ -55,6 +57,8 @@ const CURRENT_TIME: c_ulong = 0;
 const TETO_CAMINHO: usize = 16_384;
 /// Teto de linhas do registro mantidas (só o fim é visível).
 const TETO_REGISTRO: usize = 500;
+/// Rodapé da tela principal: cabe na largura mínima da janela.
+const RODAPE: &str = "Versão-sistema: Linux — GUI nativa X11 (Wayland via XWayland) + CLI completa";
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -385,6 +389,10 @@ struct Estado {
     caminho: Vec<u8>,
     formato: Formato,
     sem_compressao: bool,
+    /// Experimentais: nascem desligadas/no padrão estável.
+    aceitar_audio_experimental: bool,
+    subcanal: ModoSubcanal,
+    setor_iso: TamanhoSetorIso,
     convertendo: bool,
     porcento: u64,
     registro: Vec<String>,
@@ -647,6 +655,13 @@ struct Geometria {
     radio_iso: Retangulo,
     radio_ambos: Retangulo,
     caixa_sem: Retangulo,
+    caixa_audio_experimental: Retangulo,
+    subcanal_preservar: Retangulo,
+    subcanal_gerar: Retangulo,
+    subcanal_descartar: Retangulo,
+    setor_2048: Retangulo,
+    setor_2324: Retangulo,
+    setor_2336: Retangulo,
     converter: Retangulo,
     sobre: Retangulo,
     progresso: Retangulo,
@@ -695,29 +710,72 @@ fn geometria(largura: i32, altura: i32) -> Geometria {
             largura: 220,
             altura: 22,
         },
+        // Opções experimentais (caixa em y=164, altura 120, no desenho).
+        caixa_audio_experimental: Retangulo {
+            x: margem + 8,
+            y: 186,
+            largura: 430,
+            altura: 22,
+        },
+        subcanal_preservar: Retangulo {
+            x: margem + 240,
+            y: 210,
+            largura: 172,
+            altura: 22,
+        },
+        subcanal_gerar: Retangulo {
+            x: margem + 416,
+            y: 210,
+            largura: 72,
+            altura: 22,
+        },
+        subcanal_descartar: Retangulo {
+            x: margem + 492,
+            y: 210,
+            largura: 108,
+            altura: 22,
+        },
+        setor_2048: Retangulo {
+            x: margem + 240,
+            y: 254,
+            largura: 140,
+            altura: 22,
+        },
+        setor_2324: Retangulo {
+            x: margem + 384,
+            y: 254,
+            largura: 76,
+            altura: 22,
+        },
+        setor_2336: Retangulo {
+            x: margem + 464,
+            y: 254,
+            largura: 76,
+            altura: 22,
+        },
         converter: Retangulo {
             x: margem,
-            y: 166,
+            y: 298,
             largura: 150,
             altura: 36,
         },
         sobre: Retangulo {
             x: margem + 162,
-            y: 166,
+            y: 298,
             largura: 90,
             altura: 36,
         },
         progresso: Retangulo {
             x: margem + 264,
-            y: 172,
+            y: 304,
             largura: (util - 264).max(0),
             altura: 24,
         },
         registro: Retangulo {
             x: margem,
-            y: 300,
+            y: 432,
             largura: util,
-            altura: altura.saturating_sub(300 + 44).max(60),
+            altura: altura.saturating_sub(432 + 44).max(60),
         },
     }
 }
@@ -802,6 +860,7 @@ fn desenhar(janela: &Janela, estado: &Estado) {
                 } else {
                     nome_texto.into_owned()
                 };
+                let rotulo = janela.encurtar_fim(&rotulo, (util - 12).max(0));
                 janela.texto(margem + 6, y, &rotulo, janela.preto);
             }
             if estado.entradas.is_empty() {
@@ -917,6 +976,132 @@ fn desenhar(janela: &Janela, estado: &Estado) {
                 janela.preto,
             );
 
+            // Opções experimentais: padrão estável, só por escolha.
+            janela.retangulo(
+                Retangulo {
+                    x: margem,
+                    y: 164,
+                    largura: util,
+                    altura: 120,
+                },
+                janela.preto,
+                false,
+            );
+            janela.texto(
+                margem + 8,
+                180,
+                "Opções experimentais (padrão: estável)",
+                janela.preto,
+            );
+            janela.retangulo(
+                Retangulo {
+                    x: g.caixa_audio_experimental.x,
+                    y: g.caixa_audio_experimental.y + 3,
+                    largura: 14,
+                    altura: 14,
+                },
+                janela.branco,
+                true,
+            );
+            janela.retangulo(
+                Retangulo {
+                    x: g.caixa_audio_experimental.x,
+                    y: g.caixa_audio_experimental.y + 3,
+                    largura: 14,
+                    altura: 14,
+                },
+                janela.preto,
+                false,
+            );
+            if estado.aceitar_audio_experimental {
+                janela.texto(
+                    g.caixa_audio_experimental.x + 2,
+                    g.caixa_audio_experimental.y + 16,
+                    "X",
+                    janela.destaque,
+                );
+            }
+            janela.texto(
+                g.caixa_audio_experimental.x + 22,
+                g.caixa_audio_experimental.y + 16,
+                "Experimental: aceitar WAVE/MP3 no CUE",
+                janela.preto,
+            );
+            janela.texto(margem + 8, 226, "Subcanal (experimental):", janela.preto);
+            janela.texto(
+                margem + 8,
+                250,
+                "Aviso: gerar cria subcanal sintético, não é o original do disco.",
+                janela.preto,
+            );
+            janela.texto(margem + 8, 270, "Setor ISO (experimental):", janela.preto);
+            for (r, rotulo, marcado) in [
+                (
+                    g.subcanal_preservar,
+                    "Preservar (padrão)",
+                    estado.subcanal == ModoSubcanal::Preservar,
+                ),
+                (
+                    g.subcanal_gerar,
+                    "Gerar",
+                    estado.subcanal == ModoSubcanal::Gerar,
+                ),
+                (
+                    g.subcanal_descartar,
+                    "Descartar",
+                    estado.subcanal == ModoSubcanal::Descartar,
+                ),
+                (
+                    g.setor_2048,
+                    "2048 (padrão)",
+                    estado.setor_iso == TamanhoSetorIso::Padrao2048,
+                ),
+                (
+                    g.setor_2324,
+                    "2324",
+                    estado.setor_iso == TamanhoSetorIso::Experimental2324,
+                ),
+                (
+                    g.setor_2336,
+                    "2336",
+                    estado.setor_iso == TamanhoSetorIso::Experimental2336,
+                ),
+            ] {
+                janela.retangulo(
+                    Retangulo {
+                        x: r.x,
+                        y: r.y + 3,
+                        largura: 14,
+                        altura: 14,
+                    },
+                    janela.branco,
+                    true,
+                );
+                janela.retangulo(
+                    Retangulo {
+                        x: r.x,
+                        y: r.y + 3,
+                        largura: 14,
+                        altura: 14,
+                    },
+                    janela.preto,
+                    false,
+                );
+                if marcado {
+                    janela.retangulo(
+                        Retangulo {
+                            x: r.x + 3,
+                            y: r.y + 6,
+                            largura: 8,
+                            altura: 8,
+                        },
+                        janela.destaque,
+                        true,
+                    );
+                }
+                janela.texto(r.x + 22, r.y + 16, rotulo, janela.preto);
+            }
+
             janela.botao(g.converter, "Converter", !estado.convertendo);
             janela.botao(g.sobre, "Sobre", true);
             janela.retangulo(g.progresso, janela.branco, true);
@@ -942,7 +1127,7 @@ fn desenhar(janela: &Janela, estado: &Estado) {
                 janela.preto,
             );
 
-            let mut y = 226;
+            let mut y = 358;
             for linha in janela.quebra(plataforma::TEXTO_ISO, util) {
                 janela.texto(margem, y, &linha, janela.preto);
                 y += 17;
@@ -976,12 +1161,10 @@ fn desenhar(janela: &Janela, estado: &Estado) {
                 y += 17;
             }
 
-            janela.texto(
-                margem,
-                estado.altura - 14,
-                &plataforma::linha_versao_sistema(),
-                janela.preto,
-            );
+            // Rodapé curto: a linha completa da versão-sistema não
+            // cabe numa linha na largura padrão e era cortada na
+            // borda direita (a completa está no registro e no Sobre).
+            janela.texto(margem, estado.altura - 14, RODAPE, janela.preto);
         }
     }
     unsafe { XFlush(janela.display) };
@@ -1023,20 +1206,7 @@ fn iniciar_conversao(estado: &mut Estado) {
     if estado.convertendo {
         return;
     }
-    // Espaços das bordas fora (digitação/colagem manual), bytes do
-    // meio intactos.
-    let inicio = estado
-        .caminho
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(estado.caminho.len());
-    let fim = estado
-        .caminho
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map(|i| i + 1)
-        .unwrap_or(inicio);
-    let caminho = estado.caminho[inicio..fim].to_vec();
+    let caminho = normalizar_caminho(&estado.caminho);
     if caminho.is_empty() {
         empurrar_registro(
             &mut estado.registro,
@@ -1047,6 +1217,11 @@ fn iniciar_conversao(estado: &mut Estado) {
     let (emissor, receptor): (Sender<Mensagem>, Receiver<Mensagem>) = channel();
     let formato = estado.formato;
     let sem_compressao = estado.sem_compressao;
+    let opcoes = OpcoesConversao {
+        aceitar_audio_experimental: estado.aceitar_audio_experimental,
+        subcanal: estado.subcanal,
+        setor_iso: estado.setor_iso,
+    };
     // A thread só fala com a interface pelo canal; nunca chama X11.
     let criada = std::thread::Builder::new()
         .name("conversao".to_string())
@@ -1056,16 +1231,24 @@ fn iniciar_conversao(estado: &mut Estado) {
                 let _ = emissor_linha.send(Mensagem::Linha(linha));
             };
             let emissor_progresso = emissor.clone();
+            let mut ultimo_porcento: Option<u64> = None;
             let mut progresso = move |feito: u64, total: u64| {
-                let _ = emissor_progresso.send(Mensagem::Progresso(feito, total));
+                // Só avisa quando o porcento muda: o ISO chama por
+                // setor (centenas de milhares) e inundava o canal.
+                let atual = porcento(feito, total);
+                if ultimo_porcento != Some(atual) {
+                    ultimo_porcento = Some(atual);
+                    let _ = emissor_progresso.send(Mensagem::Progresso(feito, total));
+                }
             };
             // Pânico na conversão não pode deixar a GUI presa em
             // "convertendo" para sempre: o Fim sai de qualquer jeito.
             let desfecho = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                conversao::converter(
+                conversao::converter_com_opcoes(
                     &PathBuf::from(OsString::from_vec(caminho)),
                     formato,
                     sem_compressao,
+                    opcoes,
                     &mut registrar,
                     &mut progresso,
                 )
@@ -1234,6 +1417,61 @@ fn caminho_da_lista_uri(bytes: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// Normaliza caminho colado/digitado: espaços das bordas fora, aspas
+/// envolventes fora (copiar caminho do gerenciador/terminal traz
+/// aspas) e URI `file://` colada como texto vira o caminho dela.
+/// Bytes do meio intactos (nome não-UTF-8 continua utilizável).
+fn normalizar_caminho(bytes: &[u8]) -> Vec<u8> {
+    let inicio = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let fim = bytes
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map(|i| i + 1)
+        .unwrap_or(inicio);
+    let mut fatia = &bytes[inicio..fim];
+    if fatia.len() >= 2
+        && ((fatia[0] == b'"' && fatia[fatia.len() - 1] == b'"')
+            || (fatia[0] == b'\'' && fatia[fatia.len() - 1] == b'\''))
+    {
+        fatia = &fatia[1..fatia.len() - 1];
+    }
+    if let Some(caminho) = caminho_da_lista_uri(fatia) {
+        return caminho;
+    }
+    fatia.to_vec()
+}
+
+/// Índice da entrada do seletor sob o clique, ou `None` se o clique
+/// caiu fora das linhas visíveis (clicar no vazio abaixo da lista
+/// selecionava uma entrada que nem estava desenhada).
+fn indice_entrada_clicada(y: i32, rolagem: usize, visiveis: usize, total: usize) -> Option<usize> {
+    if y < 61 {
+        return None;
+    }
+    let linha = ((y - 61) / 22) as usize;
+    if linha >= visiveis {
+        return None;
+    }
+    let indice = rolagem.checked_add(linha)?;
+    if indice < total {
+        Some(indice)
+    } else {
+        None
+    }
+}
+
+/// Porcento inteiro (0..=100) sem transbordar.
+fn porcento(feito: u64, total: u64) -> u64 {
+    if total == 0 {
+        100
+    } else {
+        ((feito as u128 * 100) / total as u128).min(100) as u64
+    }
+}
+
 fn enviar_cliente(janela: &Janela, destino: Window, tipo: Atom, dados: [c_long; 5]) {
     if destino == 0 {
         return;
@@ -1258,7 +1496,7 @@ fn enviar_cliente(janela: &Janela, destino: Window, tipo: Atom, dados: [c_long; 
     }
 }
 
-pub fn executar() {
+pub fn executar_com_caminho(caminho_inicial: Option<PathBuf>) {
     let display = unsafe { XOpenDisplay(std::ptr::null()) };
     if display.is_null() {
         eprintln!("{NOME} {VERSAO} — {}", plataforma::linha_versao_sistema());
@@ -1278,7 +1516,7 @@ pub fn executar() {
         let raiz = XRootWindow(display, tela);
         let preto = XBlackPixel(display, tela);
         let branco = XWhitePixel(display, tela);
-        let janela_id = XCreateSimpleWindow(display, raiz, 0, 0, 760, 620, 1, preto, branco);
+        let janela_id = XCreateSimpleWindow(display, raiz, 0, 0, 760, 752, 1, preto, branco);
         if janela_id == 0 {
             eprintln!("Não foi possível criar a janela X11 do {NOME}.");
             eprintln!("Use a CLI completa: cue2chd ajuda");
@@ -1345,8 +1583,8 @@ pub fn executar() {
             y: 0,
             largura: 0,
             altura: 0,
-            largura_min: 640,
-            altura_min: 520,
+            largura_min: 680,
+            altura_min: 652,
             largura_max: 0,
             altura_max: 0,
             passo_largura: 0,
@@ -1445,14 +1683,11 @@ pub fn executar() {
         janela.destaque = janela.cor(0x2e2e, 0x7d7d, 0x3232);
         janela.cinza = janela.cor(0xb0b0, 0xb0b0, 0xb0b0);
 
-        // `args_os`: argumento não-UTF-8 não pode entrar em pânico
-        // (args() entra). O argumento "gui" é o comando que abriu a
-        // janela, não um caminho — sem este filtro o campo nascia
-        // preenchido com "gui".
-        let argumento: Vec<u8> = match std::env::args_os().nth(1) {
-            Some(arg) if arg.as_bytes() != b"gui" => limitar_caminho(arg.into_vec()),
-            _ => Vec::new(),
-        };
+        // Caminho inicial (abrir com o CUE2CHD): bytes crus, nome
+        // não-UTF-8 intacto.
+        let argumento: Vec<u8> = caminho_inicial
+            .map(|caminho| limitar_caminho(caminho.into_os_string().into_vec()))
+            .unwrap_or_default();
         let pasta_inicial = if argumento.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
         } else {
@@ -1466,6 +1701,9 @@ pub fn executar() {
             caminho: argumento,
             formato: Formato::Chd,
             sem_compressao: false,
+            aceitar_audio_experimental: false,
+            subcanal: ModoSubcanal::Preservar,
+            setor_iso: TamanhoSetorIso::Padrao2048,
             convertendo: false,
             porcento: 0,
             registro: vec![format!(
@@ -1477,7 +1715,7 @@ pub fn executar() {
             entradas: Vec::new(),
             rolagem: 0,
             largura: 760,
-            altura: 620,
+            altura: 752,
             receptor: None,
             colar_tentou_string: false,
         };
@@ -1518,6 +1756,11 @@ pub fn executar() {
                             && cliente.data[0] == janela.atomos.wm_delete as c_long
                         {
                             if estado.convertendo {
+                                // O aviso mora no registro da tela
+                                // principal: sem voltar para ela, fechar
+                                // a partir do Sobre/seletor parecia
+                                // simplesmente ignorado.
+                                estado.tela = Tela::Principal;
                                 empurrar_registro(
                                     &mut estado.registro,
                                     "Conversão em andamento: aguarde ela terminar antes de fechar."
@@ -1539,7 +1782,10 @@ pub fn executar() {
                                 janela.atomos.xdnd_status,
                                 [
                                     janela.janela as c_long,
-                                    1, // aceita soltar
+                                    // Durante a conversão não aceita:
+                                    // trocar o caminho no meio confunde
+                                    // qual arquivo está convertendo.
+                                    if estado.convertendo { 0 } else { 1 },
                                     0,
                                     0,
                                     janela.atomos.xdnd_action_copy as c_long,
@@ -1565,15 +1811,24 @@ pub fn executar() {
                         // hora nem aceitar conteúdo de outra seleção.
                         if selecao.selection == janela.atomos.xdnd_selection
                             && selecao.target == janela.atomos.uri_list
-                            && selecao.property == janela.atomos.propriedade_soltar
+                            && (selecao.property == janela.atomos.propriedade_soltar
+                                || selecao.property == 0)
                         {
+                            // property == None (0) é a recusa do dono
+                            // da seleção: mesmo assim o XdndFinished
+                            // precisa sair, senão a origem fica
+                            // esperando o fim do arrasto.
                             let mut aceitou = false;
-                            if let Some(bytes) = ler_propriedade(&janela, selecao.property) {
-                                if let Some(caminho) = caminho_da_lista_uri(&bytes) {
-                                    estado.caminho = limitar_caminho(caminho);
-                                    estado.tela = Tela::Principal;
-                                    redesenhar = true;
-                                    aceitou = true;
+                            if selecao.property != 0 {
+                                if let Some(bytes) = ler_propriedade(&janela, selecao.property) {
+                                    if let Some(caminho) = caminho_da_lista_uri(&bytes) {
+                                        if !estado.convertendo {
+                                            estado.caminho = limitar_caminho(caminho);
+                                            estado.tela = Tela::Principal;
+                                            redesenhar = true;
+                                            aceitou = true;
+                                        }
+                                    }
                                 }
                             }
                             if janela.origem_arrasto != 0 {
@@ -1594,28 +1849,29 @@ pub fn executar() {
                                 janela.origem_arrasto = 0;
                             }
                         } else if selecao.selection == janela.atomos.clipboard
-                            && selecao.property == janela.atomos.propriedade_colar
+                            && (selecao.property == janela.atomos.propriedade_colar
+                                || selecao.property == 0)
                             && (selecao.target == janela.atomos.utf8 || selecao.target == XA_STRING)
                         {
-                            let lido = ler_propriedade(&janela, selecao.property)
-                                .filter(|bytes| !bytes.is_empty());
+                            // property == None: o dono recusou o alvo
+                            // (ex.: sem UTF8_STRING). Sem tratar a
+                            // recusa, a reserva XA_STRING nunca era
+                            // tentada e colar simplesmente não fazia
+                            // nada.
+                            let lido = if selecao.property == 0 {
+                                None
+                            } else {
+                                ler_propriedade(&janela, selecao.property)
+                                    .filter(|bytes| !bytes.is_empty())
+                            };
                             match lido {
                                 Some(bytes) => {
                                     // Bytes crus (UTF-8 ou Latin-1 do
                                     // XA_STRING): caminho não-UTF-8
                                     // colado continua apontando certo.
-                                    let inicio = bytes
-                                        .iter()
-                                        .position(|b| !b.is_ascii_whitespace())
-                                        .unwrap_or(bytes.len());
-                                    let fim = bytes
-                                        .iter()
-                                        .rposition(|b| !b.is_ascii_whitespace())
-                                        .map(|i| i + 1)
-                                        .unwrap_or(inicio);
-                                    if fim > inicio {
-                                        estado.caminho =
-                                            limitar_caminho(bytes[inicio..fim].to_vec());
+                                    let caminho = normalizar_caminho(&bytes);
+                                    if !caminho.is_empty() && !estado.convertendo {
+                                        estado.caminho = limitar_caminho(caminho);
                                         redesenhar = true;
                                     }
                                 }
@@ -1739,7 +1995,8 @@ pub fn executar() {
                                     estado.rolagem = estado.rolagem.saturating_sub(3);
                                     redesenhar = true;
                                 } else if botao.button == 5 {
-                                    let maximo = estado.entradas.len().saturating_sub(1);
+                                    let visiveis = ((estado.altura - 76 - 16) / 22).max(1) as usize;
+                                    let maximo = estado.entradas.len().saturating_sub(visiveis);
                                     estado.rolagem = (estado.rolagem + 3).min(maximo);
                                     redesenhar = true;
                                 } else if botao.button == 1 {
@@ -1765,10 +2022,17 @@ pub fn executar() {
                                     } else if cancelar.contem(x, y) {
                                         estado.tela = Tela::Principal;
                                         redesenhar = true;
-                                    } else if y >= 61 {
-                                        let indice = estado.rolagem + ((y - 61) / 22) as usize;
-                                        if let Some((nome, eh_pasta)) =
-                                            estado.entradas.get(indice).cloned()
+                                    } else {
+                                        let visiveis =
+                                            ((estado.altura - 76 - 16) / 22).max(1) as usize;
+                                        let clicada = indice_entrada_clicada(
+                                            y,
+                                            estado.rolagem,
+                                            visiveis,
+                                            estado.entradas.len(),
+                                        );
+                                        if let Some((nome, eh_pasta)) = clicada
+                                            .and_then(|indice| estado.entradas.get(indice).cloned())
                                         {
                                             if eh_pasta {
                                                 estado.pasta =
@@ -1793,7 +2057,12 @@ pub fn executar() {
                             Tela::Principal => {
                                 if botao.button == 1 {
                                     let g = geometria(estado.largura, estado.altura);
-                                    if g.selecionar.contem(x, y) {
+                                    if estado.convertendo && !g.sobre.contem(x, y) {
+                                        // Opções/caminho travados durante
+                                        // a conversão: mudar no meio não
+                                        // afeta a conversão em curso e só
+                                        // confunde o que está saindo.
+                                    } else if g.selecionar.contem(x, y) {
                                         estado.entradas = listar_pasta(&estado.pasta);
                                         estado.rolagem = 0;
                                         estado.tela = Tela::Selecionando;
@@ -1805,6 +2074,21 @@ pub fn executar() {
                                         estado.formato = Formato::Ambos;
                                     } else if g.caixa_sem.contem(x, y) {
                                         estado.sem_compressao = !estado.sem_compressao;
+                                    } else if g.caixa_audio_experimental.contem(x, y) {
+                                        estado.aceitar_audio_experimental =
+                                            !estado.aceitar_audio_experimental;
+                                    } else if g.subcanal_preservar.contem(x, y) {
+                                        estado.subcanal = ModoSubcanal::Preservar;
+                                    } else if g.subcanal_gerar.contem(x, y) {
+                                        estado.subcanal = ModoSubcanal::Gerar;
+                                    } else if g.subcanal_descartar.contem(x, y) {
+                                        estado.subcanal = ModoSubcanal::Descartar;
+                                    } else if g.setor_2048.contem(x, y) {
+                                        estado.setor_iso = TamanhoSetorIso::Padrao2048;
+                                    } else if g.setor_2324.contem(x, y) {
+                                        estado.setor_iso = TamanhoSetorIso::Experimental2324;
+                                    } else if g.setor_2336.contem(x, y) {
+                                        estado.setor_iso = TamanhoSetorIso::Experimental2336;
                                     } else if g.sobre.contem(x, y) {
                                         estado.tela = Tela::Sobre;
                                     } else if g.converter.contem(x, y) && !estado.convertendo {
@@ -1828,11 +2112,7 @@ pub fn executar() {
                         }
                         Ok(Mensagem::Progresso(feito, total)) => {
                             // u128: feito * 100 não estoura; teto 100%.
-                            estado.porcento = if total == 0 {
-                                100
-                            } else {
-                                ((feito as u128 * 100) / total as u128).min(100) as u64
-                            };
+                            estado.porcento = porcento(feito, total);
                             redesenhar = true;
                         }
                         Ok(Mensagem::Fim) => {
@@ -1896,6 +2176,49 @@ mod testes {
             decodificar_uri(b"file://localhostfoo/tmp/jogo.cue"),
             Some(b"/tmp/jogo.cue".to_vec())
         );
+    }
+
+    #[test]
+    fn caminho_colado_com_aspas_ou_uri_e_normalizado() {
+        assert_eq!(
+            normalizar_caminho(b"  \"/tmp/Jogo Certo.cue\"\n"),
+            b"/tmp/Jogo Certo.cue".to_vec()
+        );
+        assert_eq!(
+            normalizar_caminho(b"'/tmp/jogo.cue'"),
+            b"/tmp/jogo.cue".to_vec()
+        );
+        assert_eq!(
+            normalizar_caminho(b"file:///tmp/Jogo%20Certo.cue"),
+            b"/tmp/Jogo Certo.cue".to_vec()
+        );
+        // Nome não-UTF-8 e aspas no meio sobrevivem.
+        assert_eq!(
+            normalizar_caminho(b"/tmp/cora\xe7ao \"x\".cue"),
+            b"/tmp/cora\xe7ao \"x\".cue".to_vec()
+        );
+    }
+
+    #[test]
+    fn clique_no_seletor_so_nas_linhas_visiveis() {
+        assert_eq!(indice_entrada_clicada(61, 0, 10, 30), Some(0));
+        assert_eq!(indice_entrada_clicada(61 + 9 * 22, 5, 10, 30), Some(14));
+        // Abaixo da última linha desenhada: nada selecionado.
+        assert_eq!(indice_entrada_clicada(61 + 10 * 22, 0, 10, 30), None);
+        assert_eq!(indice_entrada_clicada(60, 0, 10, 30), None);
+        assert_eq!(indice_entrada_clicada(61, 28, 10, 30), Some(28));
+        assert_eq!(indice_entrada_clicada(61 + 5 * 22, 28, 10, 30), None);
+    }
+
+    #[test]
+    fn porcento_sem_transbordo_e_rodape_curto() {
+        assert_eq!(porcento(0, 0), 100);
+        assert_eq!(porcento(1, 3), 33);
+        assert_eq!(porcento(u64::MAX, u64::MAX), 100);
+        assert_eq!(porcento(5, 4), 100);
+        // O rodapé precisa caber na largura mínima (680) com a fonte
+        // fixa de 6 px: margem 16 dos dois lados.
+        assert!(RODAPE.chars().count() * 6 <= 680 - 32, "{RODAPE}");
     }
 
     #[test]

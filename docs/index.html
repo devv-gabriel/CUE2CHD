@@ -346,7 +346,7 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
   <section id="plataformas" aria-labelledby="titulo-plataformas">
     <div class="envoltura">
       <h2 id="titulo-plataformas" data-i18n="platTitle">Plataformas e interfaces</h2>
-      <p class="suave" data-i18n="platLead">O mesmo código roda em qualquer sistema que o Rust compilar. A interface muda conforme o sistema — e isso está dito explicitamente em cada versão:</p>
+      <p class="suave" data-i18n="platLead">O mesmo código roda em qualquer sistema com biblioteca padrão que o Rust suportar. A interface muda conforme o sistema — e isso está dito explicitamente em cada versão:</p>
       <div class="tabela-rolagem" tabindex="0" role="region" data-i18n-aria="tableLabel" aria-label="Tabela de plataformas e interfaces do CUE2CHD">
         <table>
           <caption data-i18n="tableCaption">O que você recebe em cada sistema</caption>
@@ -365,7 +365,7 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
             </tr>
             <tr>
               <th scope="row">Linux</th>
-              <td data-i18n-html="linDeliverable"><code>dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf</code>, com ícone oficial na janela e PNGs em <code>dist/icones/</code></td>
+              <td data-i18n-html="linDeliverable"><code>dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf</code> ou <code>-linux-arm64.elf</code>, com ícone oficial na janela e PNGs em <code>dist/icones/</code></td>
               <td data-i18n="linInterface">GUI nativa X11 sem argumentos (Wayland via XWayland); CLI completa com comandos</td>
             </tr>
             <tr>
@@ -416,7 +416,7 @@ footer .marca-rodape{font-weight:800;color:var(--texto);font-size:1.1rem;letter-
       </div>
       <ul class="notas">
         <li data-i18n-html="dlNote1">Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href="#compilar">Como compilar</a> mostra o caminho de cada um.</li>
-        <li data-i18n="dlNote2">Confira o SHA-256 do arquivo baixado com o publicado junto da release, quando disponível.</li>
+        <li data-i18n="dlNote2">Confira o SHA-256 do arquivo baixado com o arquivo SHA256SUMS publicado junto da release.</li>
       </ul>
     </div>
   </section>
@@ -447,7 +447,7 @@ powershell -ExecutionPolicy Bypass -File .\ferramentas\compilar.ps1</code></pre>
 
         <article class="cartao">
           <h3>Linux</h3>
-          <p data-i18n-html="buildLinText">Gera <code>dist/cue2chd-&lt;versão&gt;-linux-&lt;arquitetura&gt;.elf</code>, copia os ícones PNG oficiais para <code>dist/icones/</code> e confere com <code>ldd</code>. O .elf usa só bibliotecas do sistema (libc e libX11):</p>
+          <p data-i18n-html="buildLinText">Gera <code>dist/cue2chd-&lt;versão&gt;-linux-&lt;arquitetura&gt;.elf</code>, copia os ícones PNG oficiais para <code>dist/icones/</code> e confere com <code>ldd</code>. Rodando em Linux x86_64, se o alvo <code>aarch64-unknown-linux-gnu</code>, o linker cruzado e a libX11 arm64 estiverem disponíveis, gera também o <code>.elf</code> ARM64; faltando qualquer um, avisa o que instalar sem quebrar o nativo (o caminho inverso também funciona). O .elf usa só bibliotecas do sistema (diretas: libc e libX11):</p>
           <pre tabindex="0" data-i18n-aria="ariaCodeLin" aria-label="Comandos para compilar e abrir o CUE2CHD no Linux"><code data-i18n="codeLin">./ferramentas/compilar.sh
 ./dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf
 ./dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf ajuda</code></pre>
@@ -455,7 +455,7 @@ powershell -ExecutionPolicy Bypass -File .\ferramentas\compilar.ps1</code></pre>
 
         <article class="cartao">
           <h3>macOS</h3>
-          <p data-i18n-html="buildMacText">Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS:</p>
+          <p data-i18n-html="buildMacText">Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew (tap próprio, compila do código-fonte da release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:</p>
           <pre tabindex="0" data-i18n-aria="ariaCodeMac" aria-label="Comandos para compilar e abrir o CUE2CHD no macOS"><code data-i18n="codeMac">./ferramentas/compilar.sh
 open dist/CUE2CHD-&lt;versão&gt;-macos-arm64.dmg
 ./dist/cue2chd-&lt;versão&gt;-macos-arm64 ajuda</code></pre>
@@ -482,19 +482,19 @@ open dist/CUE2CHD-&lt;versão&gt;-macos-arm64.dmg
       <div class="grade">
         <article class="cartao">
           <h3 data-i18n="guiTitle">Na janela (Windows, Linux e macOS)</h3>
-          <p data-i18n-html="guiText">Arraste o <code>.cue</code> para a janela ou clique em <strong>Selecionar...</strong>, escolha CHD, ISO ou os dois e clique em <strong>Converter</strong>. O botão <strong>Sobre</strong> mostra nome, versão, licença, desenvolvedor e a tabela de plataformas.</p>
+          <p data-i18n-html="guiText">Arraste o <code>.cue</code> para a janela ou clique em <strong>Selecionar...</strong>, escolha CHD, ISO ou os dois e clique em <strong>Converter</strong>. O grupo <strong>Opções experimentais (padrão: estável)</strong> traz WAVE/MP3 no CUE, subcanal e setor ISO — tudo desligado/no padrão até você ligar. O botão <strong>Sobre</strong> mostra nome, versão, licença, desenvolvedor e a tabela de plataformas.</p>
         </article>
         <article class="cartao">
           <h3 data-i18n="cliNotesTitle">Regras da linha de comando</h3>
           <ul>
-            <li data-i18n-html="cliNote1"><code>--sem-compressao</code> pode vir antes ou depois da saída; opção desconhecida, argumento a mais ou comando desconhecido é erro de uso — nada é ignorado em silêncio.</li>
+            <li data-i18n-html="cliNote1"><code>--sem-compressao</code> pode vir antes ou depois da saída; opção desconhecida, argumento a mais ou comando desconhecido é erro de uso — nada é ignorado em silêncio. Experimentais (desligadas por padrão): <code>--experimental-audio</code>, <code>--subcanal=preservar|gerar|descartar</code>, <code>--iso-setor=2048|2324|2336</code> e, em <code>verificar</code>/<code>extrair</code>, <code>--experimental-leitura-chd</code>.</li>
             <li data-i18n-html="cliNote2">Códigos de saída: <code>0</code> sucesso, <code>1</code> erro de execução, <code>2</code> erro de uso.</li>
             <li data-i18n="cliNote3">A saída sobrescreve arquivo existente, mas nunca a entrada: apontar a saída para o .cue, os .bin ou o .chd de origem é recusado.</li>
             <li data-i18n="cliNote4">A gravação vai primeiro para um temporário ao lado do destino e só substitui no sucesso completo: em erro, o destino anterior fica intacto e não sobra arquivo parcial.</li>
           </ul>
         </article>
       </div>
-      <pre tabindex="0" data-i18n-aria="ariaCodeCli" aria-label="Comandos da linha de comando do CUE2CHD"><code data-i18n="codeCli">cue2chd gui
+      <pre tabindex="0" data-i18n-aria="ariaCodeCli" aria-label="Comandos da linha de comando do CUE2CHD"><code data-i18n="codeCli">cue2chd gui [jogo.cue]
 cue2chd info &lt;jogo.cue&gt;
 cue2chd chd &lt;jogo.cue&gt; [saida.chd] [--sem-compressao]
 cue2chd iso &lt;jogo.cue&gt; [saida.iso]
@@ -515,11 +515,11 @@ cue2chd ajuda | versao</code></pre>
       <h2 id="titulo-limites" data-i18n="limitsTitle">Limites honestos</h2>
       <p class="suave" data-i18n="limitsLead">O que o CUE2CHD não faz — dito claramente, sem letra miúda:</p>
       <ul class="lista-limites">
-        <li data-i18n-html="limit1">Arquivos de áudio <code>WAVE</code>/<code>MP3</code> no CUE não são aceitos (converta para BIN antes).</li>
-        <li data-i18n="limit2">O subcanal só é preservado se o BIN já vier em setores de 2448 bytes.</li>
-        <li data-i18n-html="limit3">A leitura de CHD (<code>verificar</code>/<code>extrair</code>) cobre os codecs <code>cdzl</code>, <code>zlib</code> e sem compressão; CHD de outras ferramentas com <code>cdlz</code>/<code>cdfl</code> e remoção de sync/ECC não é lido aqui — a escrita é o foco.</li>
-        <li data-i18n="limit4">ISO de trilha MODE2 forma 2 guarda os primeiros 2048 bytes de cada setor.</li>
-        <li data-i18n="limit5">O ícone embutido no .exe é ligado pelo linker do alvo Windows MSVC (x86-64 e ARM64); o alvo Windows-GNU (MinGW) não foi validado.</li>
+        <li data-i18n-html="limit1">Experimental (desligado por padrão): aceitar <code>WAVE</code>/<code>MP3</code> no CUE, decodificado para áudio de CD. Sem ligar, continua recusado como antes.</li>
+        <li data-i18n="limit2">Experimental: subcanal preservar (padrão) / gerar sintético P/Q (não é o original) / descartar.</li>
+        <li data-i18n-html="limit3">Experimental: leitura de CHD <code>cdlz</code>/<code>cdfl</code>/<code>lzma</code> e sync/ECC removido de outras ferramentas, validada contra o chdman. Sem ligar, só <code>cdzl</code>/<code>zlib</code>/sem compressão.</li>
+        <li data-i18n="limit4">Experimental: ISO com setor 2324 (MODE2 forma 2 completa) ou 2336; o padrão 2048 continua, e muitos emuladores não leem 2324/2336 como ISO.</li>
+        <li data-i18n="limit5">O ícone embutido no .exe (RT_ICON em 7 tamanhos + RT_GROUP_ICON) foi conferido ligando nos alvos Windows-GNU/MinGW x86-64 e ARM64 e no check dos alvos MSVC; abrir num Windows de verdade é a confirmação final.</li>
         <li data-i18n="limit6">No Linux, Wayland puro sem XWayland não abre a janela; use a CLI. No macOS, o .app/.dmg não é assinado nem notarizado.</li>
       </ul>
 
@@ -585,7 +585,7 @@ const textos = {
 "dlLinText": "Executável único: sem argumentos abre a janela (X11; Wayland via XWayland); com comandos, é a CLI. Se o sistema pedir, marque o arquivo como executável antes de abrir.",
 "dlButton": "Baixar nas releases do GitHub",
 "dlNote1": "Os pacotes prontos cobrem <strong>Windows e Linux</strong>. Nos demais sistemas, compile a partir do código-fonte — a seção <a href=\"#compilar\">Como compilar</a> mostra o caminho de cada um.",
-"dlNote2": "Confira o SHA-256 do arquivo baixado com o publicado junto da release, quando disponível.",
+"dlNote2": "Confira o SHA-256 do arquivo baixado com o arquivo SHA256SUMS publicado junto da release.",
 "navUse": "Como usar",
 "navLimits": "Limites",
 "navLicense": "Licença",
@@ -637,7 +637,7 @@ const textos = {
 "warnTitle": "Atenção: ISO perde o áudio separado",
 "warnText": "Se o disco tem trilhas de áudio separadas — comum em PS1, Sega CD, Saturn e PC Engine CD —, o ISO perde essas trilhas. Nesses casos, converta para CHD, que guarda o disco completo. A ferramenta avisa especificamente quando o .cue tem trilha de áudio e você pede ISO.",
 "platTitle": "Plataformas e interfaces",
-"platLead": "O mesmo código roda em qualquer sistema que o Rust compilar. A interface muda conforme o sistema — e isso está dito explicitamente em cada versão:",
+"platLead": "O mesmo código roda em qualquer sistema com biblioteca padrão que o Rust suportar. A interface muda conforme o sistema — e isso está dito explicitamente em cada versão:",
 "tableLabel": "Tabela de plataformas e interfaces do CUE2CHD",
 "tableCaption": "O que você recebe em cada sistema",
 "thSystem": "Sistema",
@@ -645,7 +645,7 @@ const textos = {
 "thInterface": "Interface",
 "winDeliverable": "<code>dist/cue2chd-&lt;versão&gt;-windows-x86_64.exe</code> ou <code>-windows-arm64.exe</code>, com ícone oficial embutido",
 "winInterface": "GUI nativa Win32 sem argumentos; CLI completa com comandos",
-"linDeliverable": "<code>dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf</code>, com ícone oficial na janela e PNGs em <code>dist/icones/</code>",
+"linDeliverable": "<code>dist/cue2chd-&lt;versão&gt;-linux-x86_64.elf</code> ou <code>-linux-arm64.elf</code>, com ícone oficial na janela e PNGs em <code>dist/icones/</code>",
 "linInterface": "GUI nativa X11 sem argumentos (Wayland via XWayland); CLI completa com comandos",
 "macDeliverable": "<code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> contendo o <code>CUE2CHD.app</code> com ícone oficial e o executável único dentro",
 "macInterface": "GUI nativa Cocoa/AppKit; CLI completa",
@@ -666,10 +666,10 @@ const textos = {
 "buildWinArmText": "Compilação cruzada: instale o alvo ARM64 do Rust uma vez e rode o mesmo script — ele gera os dois .exe (x86_64 e arm64) em dist\\:",
 "ariaCodeWinArm": "Comandos para gerar também o executável Windows ARM64",
 "codeWinArm": "rustup target add aarch64-pc-windows-msvc\npowershell -ExecutionPolicy Bypass -File .\\ferramentas\\compilar.ps1",
-"buildLinText": "Gera <code>dist/cue2chd-&lt;versão&gt;-linux-&lt;arquitetura&gt;.elf</code>, copia os ícones PNG oficiais para <code>dist/icones/</code> e confere com <code>ldd</code>. O .elf usa só bibliotecas do sistema (libc e libX11):",
+"buildLinText": "Gera <code>dist/cue2chd-&lt;versão&gt;-linux-&lt;arquitetura&gt;.elf</code>, copia os ícones PNG oficiais para <code>dist/icones/</code> e confere com <code>ldd</code>. Rodando em Linux x86_64, se o alvo <code>aarch64-unknown-linux-gnu</code>, o linker cruzado e a libX11 arm64 estiverem disponíveis, gera também o <code>.elf</code> ARM64; faltando qualquer um, avisa o que instalar sem quebrar o nativo (o caminho inverso também funciona). O .elf usa só bibliotecas do sistema (diretas: libc e libX11):",
 "ariaCodeLin": "Comandos para compilar e abrir o CUE2CHD no Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<versão>-linux-x86_64.elf\n./dist/cue2chd-<versão>-linux-x86_64.elf ajuda",
-"buildMacText": "Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS:",
+"buildMacText": "Gera <code>dist/CUE2CHD-&lt;versão&gt;-macos-&lt;arquitetura&gt;.dmg</code> com o <code>CUE2CHD.app</code> dentro, mais o executável solto para a CLI; confere com <code>otool -L</code>. Sem assinatura/notarização — o DMG é criado com o <code>hdiutil</code> do próprio macOS. Ou instale pelo Homebrew (tap próprio, compila do código-fonte da release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilando você mesmo:",
 "ariaCodeMac": "Comandos para compilar e abrir o CUE2CHD no macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<versão>-macos-arm64.dmg\n./dist/cue2chd-<versão>-macos-arm64 ajuda",
 "buildOtherTitle": "Outros sistemas (versão CLI)",
@@ -680,23 +680,23 @@ const textos = {
 "buildArmNoteText": "Sem o alvo ARM64 instalado, o script avisa como instalar e gera só o .exe nativo, sem erro. A compilação cruzada também precisa do linker ARM64 do Visual Studio; se ele faltar, o script avisa que o ARM64 não saiu e mantém o x86-64 pronto. E o .exe ARM64 só é confirmado executando numa máquina Windows ARM de verdade — compilar não prova que abre. Enquanto isso, o .exe x86-64 também roda no Windows ARM pela emulação do próprio sistema.",
 "useTitle": "Como usar",
 "guiTitle": "Na janela (Windows, Linux e macOS)",
-"guiText": "Arraste o <code>.cue</code> para a janela ou clique em <strong>Selecionar...</strong>, escolha CHD, ISO ou os dois e clique em <strong>Converter</strong>. O botão <strong>Sobre</strong> mostra nome, versão, licença, desenvolvedor e a tabela de plataformas.",
+"guiText": "Arraste o <code>.cue</code> para a janela ou clique em <strong>Selecionar...</strong>, escolha CHD, ISO ou os dois e clique em <strong>Converter</strong>. O grupo <strong>Opções experimentais (padrão: estável)</strong> traz WAVE/MP3 no CUE, subcanal e setor ISO — tudo desligado/no padrão até você ligar. O botão <strong>Sobre</strong> mostra nome, versão, licença, desenvolvedor e a tabela de plataformas.",
 "cliNotesTitle": "Regras da linha de comando",
-"cliNote1": "<code>--sem-compressao</code> pode vir antes ou depois da saída; opção desconhecida, argumento a mais ou comando desconhecido é erro de uso — nada é ignorado em silêncio.",
+"cliNote1": "<code>--sem-compressao</code> pode vir antes ou depois da saída; opção desconhecida, argumento a mais ou comando desconhecido é erro de uso — nada é ignorado em silêncio. Experimentais (desligadas por padrão): <code>--experimental-audio</code>, <code>--subcanal=preservar|gerar|descartar</code>, <code>--iso-setor=2048|2324|2336</code> e, em <code>verificar</code>/<code>extrair</code>, <code>--experimental-leitura-chd</code>.",
 "cliNote2": "Códigos de saída: <code>0</code> sucesso, <code>1</code> erro de execução, <code>2</code> erro de uso.",
 "cliNote3": "A saída sobrescreve arquivo existente, mas nunca a entrada: apontar a saída para o .cue, os .bin ou o .chd de origem é recusado.",
 "cliNote4": "A gravação vai primeiro para um temporário ao lado do destino e só substitui no sucesso completo: em erro, o destino anterior fica intacto e não sobra arquivo parcial.",
 "ariaCodeCli": "Comandos da linha de comando do CUE2CHD",
-"codeCli": "cue2chd gui\ncue2chd info <jogo.cue>\ncue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]\ncue2chd iso <jogo.cue> [saida.iso]\ncue2chd ambos <jogo.cue> [pasta-de-saida]\ncue2chd verificar <jogo.chd>\ncue2chd info-chd <jogo.chd>\ncue2chd extrair <jogo.chd> [saida.cue]\ncue2chd ajuda | versao",
+"codeCli": "cue2chd gui [jogo.cue]\ncue2chd info <jogo.cue>\ncue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]\ncue2chd iso <jogo.cue> [saida.iso]\ncue2chd ambos <jogo.cue> [pasta-de-saida]\ncue2chd verificar <jogo.chd>\ncue2chd info-chd <jogo.chd>\ncue2chd extrair <jogo.chd> [saida.cue]\ncue2chd ajuda | versao",
 "cliNote5": "<code>extrair</code> gera o par <code>saida.cue</code> + <code>saida.bin</code> (a saída pedida é o <code>.cue</code>); <code>ambos</code> exige que a pasta de saída já exista e confere o disco antes de gravar qualquer um dos dois arquivos.",
 "cliNote6": "Nome de arquivo começando com <code>-</code> pede <code>--</code> antes dele: <code>cue2chd info -- -jogo.cue</code>.",
 "limitsTitle": "Limites honestos",
 "limitsLead": "O que o CUE2CHD não faz — dito claramente, sem letra miúda:",
-"limit1": "Arquivos de áudio <code>WAVE</code>/<code>MP3</code> no CUE não são aceitos (converta para BIN antes).",
-"limit2": "O subcanal só é preservado se o BIN já vier em setores de 2448 bytes.",
-"limit3": "A leitura de CHD (<code>verificar</code>/<code>extrair</code>) cobre os codecs <code>cdzl</code>, <code>zlib</code> e sem compressão; CHD de outras ferramentas com <code>cdlz</code>/<code>cdfl</code> e remoção de sync/ECC não é lido aqui — a escrita é o foco.",
-"limit4": "ISO de trilha MODE2 forma 2 guarda os primeiros 2048 bytes de cada setor.",
-"limit5": "O ícone embutido no .exe é ligado pelo linker do alvo Windows MSVC (x86-64 e ARM64); o alvo Windows-GNU (MinGW) não foi validado.",
+"limit1": "Experimental (desligado por padrão): aceitar <code>WAVE</code>/<code>MP3</code> no CUE, decodificado para áudio de CD. Sem ligar, continua recusado como antes.",
+"limit2": "Experimental: subcanal preservar (padrão) / gerar sintético P/Q (não é o original) / descartar.",
+"limit3": "Experimental: leitura de CHD <code>cdlz</code>/<code>cdfl</code>/<code>lzma</code> e sync/ECC removido de outras ferramentas, validada contra o chdman. Sem ligar, só <code>cdzl</code>/<code>zlib</code>/sem compressão.",
+"limit4": "Experimental: ISO com setor 2324 (MODE2 forma 2 completa) ou 2336; o padrão 2048 continua, e muitos emuladores não leem 2324/2336 como ISO.",
+"limit5": "O ícone embutido no .exe (RT_ICON em 7 tamanhos + RT_GROUP_ICON) foi conferido ligando nos alvos Windows-GNU/MinGW x86-64 e ARM64 e no check dos alvos MSVC; abrir num Windows de verdade é a confirmação final.",
 "limit6": "No Linux, Wayland puro sem XWayland não abre a janela; use a CLI. No macOS, o .app/.dmg não é assinado nem notarizado.",
 "validTitle": "Validador independente de CHD",
 "validText": "O projeto traz <code>ferramentas/validar_chd.py</code>, um validador independente (Python + zlib) que confere cabeçalho, metadados, mapa, CRCs, DEFLATE e SHA-1 dos CHDs gerados. Códigos de saída: <code>0</code> válido, <code>1</code> inválido/ilegível (com o motivo, sem traceback), <code>2</code> erro de uso. Ele cobre <code>cdzl</code> e sem compressão; CHD com <code>cdlz</code>/<code>cdfl</code> é recusado com motivo.",
@@ -732,7 +732,7 @@ const textos = {
 "dlLinText": "Single executable: with no arguments it opens the window (X11; Wayland via XWayland); with commands, it is the CLI. If the system asks, mark the file as executable before opening it.",
 "dlButton": "Download from GitHub releases",
 "dlNote1": "The ready-made packages cover <strong>Windows and Linux</strong>. On other systems, build from source — the <a href=\"#compilar\">How to build</a> section shows the way for each one.",
-"dlNote2": "Check the SHA-256 of the downloaded file against the one published with the release, when available.",
+"dlNote2": "Check the SHA-256 of the downloaded file against the SHA256SUMS file published with the release.",
 "navUse": "How to use",
 "navLimits": "Limits",
 "navLicense": "License",
@@ -784,7 +784,7 @@ const textos = {
 "warnTitle": "Warning: ISO loses separate audio",
 "warnText": "If the disc has separate audio tracks — common on PS1, Sega CD, Saturn and PC Engine CD — the ISO loses those tracks. In those cases, convert to CHD, which stores the complete disc. The tool warns specifically when the .cue has an audio track and you ask for ISO.",
 "platTitle": "Platforms and interfaces",
-"platLead": "The same code runs on any system Rust can compile for. The interface changes with the system — and each version says so explicitly:",
+"platLead": "The same code runs on any system with a standard library Rust supports. The interface changes with the system — and each version says so explicitly:",
 "tableLabel": "Table of CUE2CHD platforms and interfaces",
 "tableCaption": "What you get on each system",
 "thSystem": "System",
@@ -792,7 +792,7 @@ const textos = {
 "thInterface": "Interface",
 "winDeliverable": "<code>dist/cue2chd-&lt;version&gt;-windows-x86_64.exe</code> or <code>-windows-arm64.exe</code>, with the official icon embedded",
 "winInterface": "Native Win32 GUI with no arguments; full CLI with commands",
-"linDeliverable": "<code>dist/cue2chd-&lt;version&gt;-linux-x86_64.elf</code>, with the official icon in the window and PNGs in <code>dist/icones/</code>",
+"linDeliverable": "<code>dist/cue2chd-&lt;version&gt;-linux-x86_64.elf</code> or <code>-linux-arm64.elf</code>, with the official icon in the window and PNGs in <code>dist/icones/</code>",
 "linInterface": "Native X11 GUI with no arguments (Wayland through XWayland); full CLI with commands",
 "macDeliverable": "<code>dist/CUE2CHD-&lt;version&gt;-macos-&lt;architecture&gt;.dmg</code> containing <code>CUE2CHD.app</code> with the official icon and the single executable inside",
 "macInterface": "Native Cocoa/AppKit GUI; full CLI",
@@ -813,10 +813,10 @@ const textos = {
 "buildWinArmText": "Cross-compilation: install the Rust ARM64 target once and run the same script — it produces both .exe files (x86_64 and arm64) in dist\\:",
 "ariaCodeWinArm": "Commands to also produce the Windows ARM64 executable",
 "codeWinArm": "rustup target add aarch64-pc-windows-msvc\npowershell -ExecutionPolicy Bypass -File .\\ferramentas\\compilar.ps1",
-"buildLinText": "Produces <code>dist/cue2chd-&lt;version&gt;-linux-&lt;architecture&gt;.elf</code>, copies the official PNG icons to <code>dist/icones/</code> and checks with <code>ldd</code>. The .elf uses only system libraries (libc and libX11):",
+"buildLinText": "Produces <code>dist/cue2chd-&lt;version&gt;-linux-&lt;architecture&gt;.elf</code>, copies the official PNG icons to <code>dist/icones/</code> and checks with <code>ldd</code>. Running on Linux x86_64, if the <code>aarch64-unknown-linux-gnu</code> target, the cross linker and the arm64 libX11 are available, it also produces the ARM64 <code>.elf</code>; if any is missing, it says what to install without breaking the native build (the reverse path works too). The .elf uses only system libraries (direct: libc and libX11):",
 "ariaCodeLin": "Commands to build and open CUE2CHD on Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<version>-linux-x86_64.elf\n./dist/cue2chd-<version>-linux-x86_64.elf ajuda",
-"buildMacText": "Produces <code>dist/CUE2CHD-&lt;version&gt;-macos-&lt;architecture&gt;.dmg</code> with <code>CUE2CHD.app</code> inside, plus the loose executable for the CLI; checked with <code>otool -L</code>. Unsigned and unnotarized — the DMG is created with macOS’s own <code>hdiutil</code>:",
+"buildMacText": "Produces <code>dist/CUE2CHD-&lt;version&gt;-macos-&lt;architecture&gt;.dmg</code> with <code>CUE2CHD.app</code> inside, plus the loose executable for the CLI; checked with <code>otool -L</code>. Unsigned and unnotarized — the DMG is created with macOS’s own <code>hdiutil</code>. Or install via Homebrew (own tap, builds from the release source): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Building it yourself:",
 "ariaCodeMac": "Commands to build and open CUE2CHD on macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<version>-macos-arm64.dmg\n./dist/cue2chd-<version>-macos-arm64 ajuda",
 "buildOtherTitle": "Other systems (CLI version)",
@@ -827,23 +827,23 @@ const textos = {
 "buildArmNoteText": "Without the ARM64 target installed, the script explains how to install it and produces only the native .exe, with no error. Cross-compilation also needs the Visual Studio ARM64 linker; if it is missing, the script says the ARM64 build did not come out and keeps the x86-64 one ready. And the ARM64 .exe is only confirmed by running it on a real Windows ARM machine — compiling does not prove it opens. Meanwhile, the x86-64 .exe also runs on Windows ARM through the system’s own emulation.",
 "useTitle": "How to use",
 "guiTitle": "In the window (Windows, Linux and macOS)",
-"guiText": "Drag the <code>.cue</code> onto the window or click <strong>Selecionar...</strong> (Select...), choose CHD, ISO or both, and click <strong>Converter</strong> (Convert). The <strong>Sobre</strong> (About) button shows the name, version, license, developer and the platform table.",
+"guiText": "Drag the <code>.cue</code> onto the window or click <strong>Selecionar...</strong> (Select...), choose CHD, ISO or both, and click <strong>Converter</strong> (Convert). The <strong>Opções experimentais (padrão: estável)</strong> (Experimental options, default: stable) group holds WAVE/MP3 in the CUE, subchannel and ISO sector size — all off/at the default until you turn them on. The <strong>Sobre</strong> (About) button shows the name, version, license, developer and the platform table.",
 "cliNotesTitle": "Command-line rules",
-"cliNote1": "<code>--sem-compressao</code> may come before or after the output; an unknown option, an extra argument or an unknown command is a usage error — nothing is silently ignored.",
+"cliNote1": "<code>--sem-compressao</code> may come before or after the output; an unknown option, an extra argument or an unknown command is a usage error — nothing is silently ignored. Experimental (off by default): <code>--experimental-audio</code>, <code>--subcanal=preservar|gerar|descartar</code>, <code>--iso-setor=2048|2324|2336</code> and, in <code>verificar</code>/<code>extrair</code>, <code>--experimental-leitura-chd</code>.",
 "cliNote2": "Exit codes: <code>0</code> success, <code>1</code> runtime error, <code>2</code> usage error.",
 "cliNote3": "The output overwrites an existing file, but never the input: pointing the output at the source .cue, its .bin files or the source .chd is refused.",
 "cliNote4": "Writing goes to a temporary file next to the destination first and only replaces it on complete success: on error, the previous destination stays intact and no partial file is left behind.",
 "ariaCodeCli": "CUE2CHD command-line commands",
-"codeCli": "cue2chd gui\ncue2chd info <game.cue>\ncue2chd chd <game.cue> [output.chd] [--sem-compressao]\ncue2chd iso <game.cue> [output.iso]\ncue2chd ambos <game.cue> [output-folder]\ncue2chd verificar <game.chd>\ncue2chd info-chd <game.chd>\ncue2chd extrair <game.chd> [output.cue]\ncue2chd ajuda | versao",
+"codeCli": "cue2chd gui [jogo.cue]\ncue2chd info <game.cue>\ncue2chd chd <game.cue> [output.chd] [--sem-compressao]\ncue2chd iso <game.cue> [output.iso]\ncue2chd ambos <game.cue> [output-folder]\ncue2chd verificar <game.chd>\ncue2chd info-chd <game.chd>\ncue2chd extrair <game.chd> [output.cue]\ncue2chd ajuda | versao",
 "cliNote5": "<code>extrair</code> produces the <code>output.cue</code> + <code>output.bin</code> pair (the requested output is the <code>.cue</code>); <code>ambos</code> requires the output folder to already exist and checks the disc before writing either file.",
 "cliNote6": "A file name starting with <code>-</code> needs <code>--</code> before it: <code>cue2chd info -- -game.cue</code>.",
 "limitsTitle": "Honest limits",
 "limitsLead": "What CUE2CHD does not do — stated plainly, with no fine print:",
-"limit1": "<code>WAVE</code>/<code>MP3</code> audio files in the CUE are not accepted (convert them to BIN first).",
-"limit2": "The subchannel is only preserved if the BIN already uses 2448-byte sectors.",
-"limit3": "CHD reading (<code>verificar</code>/<code>extrair</code>) covers the <code>cdzl</code>, <code>zlib</code> and uncompressed codecs; CHDs from other tools using <code>cdlz</code>/<code>cdfl</code> and sync/ECC removal are not read here — writing is the focus.",
-"limit4": "ISO from a MODE2 form 2 track keeps the first 2048 bytes of each sector.",
-"limit5": "The icon embedded in the .exe is linked by the Windows MSVC target linker (x86-64 and ARM64); the Windows-GNU (MinGW) target has not been validated.",
+"limit1": "Experimental (off by default): accept <code>WAVE</code>/<code>MP3</code> in the CUE, decoded to CD audio. Without it, still refused as before.",
+"limit2": "Experimental: subchannel preserve (default) / generate synthetic P/Q (not the original) / discard.",
+"limit3": "Experimental: read <code>cdlz</code>/<code>cdfl</code>/<code>lzma</code> CHDs and sync/ECC removal from other tools, validated against chdman. Without it, only <code>cdzl</code>/<code>zlib</code>/uncompressed.",
+"limit4": "Experimental: ISO with 2324-byte sectors (full MODE2 form 2) or 2336; 2048 remains the default, and many emulators will not read 2324/2336 as ISO.",
+"limit5": "The icon embedded in the .exe (RT_ICON in 7 sizes + RT_GROUP_ICON) was checked by linking on the Windows-GNU/MinGW x86-64 and ARM64 targets and by checking the MSVC targets; opening it on a real Windows machine is the final confirmation.",
 "limit6": "On Linux, pure Wayland without XWayland will not open the window; use the CLI. On macOS, the .app/.dmg is neither signed nor notarized.",
 "validTitle": "Independent CHD validator",
 "validText": "The project includes <code>ferramentas/validar_chd.py</code>, an independent validator (Python + zlib) that checks the header, metadata, map, CRCs, DEFLATE and SHA-1 of generated CHDs. Exit codes: <code>0</code> valid, <code>1</code> invalid/unreadable (with the reason, no traceback), <code>2</code> usage error. It covers <code>cdzl</code> and uncompressed; CHDs with <code>cdlz</code>/<code>cdfl</code> are refused with a reason.",
@@ -879,7 +879,7 @@ const textos = {
 "dlLinText": "Ejecutable único: sin argumentos abre la ventana (X11; Wayland vía XWayland); con comandos, es la CLI. Si el sistema lo pide, marca el archivo como ejecutable antes de abrirlo.",
 "dlButton": "Descargar en las releases de GitHub",
 "dlNote1": "Los paquetes listos cubren <strong>Windows y Linux</strong>. En los demás sistemas, compila desde el código fuente — la sección <a href=\"#compilar\">Cómo compilar</a> muestra el camino de cada uno.",
-"dlNote2": "Comprueba el SHA-256 del archivo descargado con el publicado junto a la release, cuando esté disponible.",
+"dlNote2": "Comprueba el SHA-256 del archivo descargado con el archivo SHA256SUMS publicado junto a la release.",
 "navUse": "Cómo usar",
 "navLimits": "Límites",
 "navLicense": "Licencia",
@@ -931,7 +931,7 @@ const textos = {
 "warnTitle": "Atención: el ISO pierde el audio separado",
 "warnText": "Si el disco tiene pistas de audio separadas —algo común en PS1, Sega CD, Saturn y PC Engine CD—, el ISO pierde esas pistas. En esos casos, convierte a CHD, que guarda el disco completo. La herramienta avisa específicamente cuando el .cue tiene pista de audio y pides ISO.",
 "platTitle": "Plataformas e interfaces",
-"platLead": "El mismo código funciona en cualquier sistema para el que Rust compile. La interfaz cambia según el sistema, y eso se dice explícitamente en cada versión:",
+"platLead": "El mismo código funciona en cualquier sistema con biblioteca estándar que Rust soporte. La interfaz cambia según el sistema, y eso se dice explícitamente en cada versión:",
 "tableLabel": "Tabla de plataformas e interfaces de CUE2CHD",
 "tableCaption": "Qué recibes en cada sistema",
 "thSystem": "Sistema",
@@ -939,7 +939,7 @@ const textos = {
 "thInterface": "Interfaz",
 "winDeliverable": "<code>dist/cue2chd-&lt;versión&gt;-windows-x86_64.exe</code> o <code>-windows-arm64.exe</code>, con el icono oficial integrado",
 "winInterface": "GUI nativa Win32 sin argumentos; CLI completa con comandos",
-"linDeliverable": "<code>dist/cue2chd-&lt;versión&gt;-linux-x86_64.elf</code>, con el icono oficial en la ventana y PNG en <code>dist/icones/</code>",
+"linDeliverable": "<code>dist/cue2chd-&lt;versión&gt;-linux-x86_64.elf</code> o <code>-linux-arm64.elf</code>, con el icono oficial en la ventana y PNG en <code>dist/icones/</code>",
 "linInterface": "GUI nativa X11 sin argumentos (Wayland mediante XWayland); CLI completa con comandos",
 "macDeliverable": "<code>dist/CUE2CHD-&lt;versión&gt;-macos-&lt;arquitectura&gt;.dmg</code> con <code>CUE2CHD.app</code>, el icono oficial y el ejecutable único dentro",
 "macInterface": "GUI nativa Cocoa/AppKit; CLI completa",
@@ -960,10 +960,10 @@ const textos = {
 "buildWinArmText": "Compilación cruzada: instala el objetivo ARM64 de Rust una vez y ejecuta el mismo script; genera los dos .exe (x86_64 y arm64) en dist\\:",
 "ariaCodeWinArm": "Comandos para generar también el ejecutable de Windows ARM64",
 "codeWinArm": "rustup target add aarch64-pc-windows-msvc\npowershell -ExecutionPolicy Bypass -File .\\ferramentas\\compilar.ps1",
-"buildLinText": "Genera <code>dist/cue2chd-&lt;versión&gt;-linux-&lt;arquitectura&gt;.elf</code>, copia los iconos PNG oficiales a <code>dist/icones/</code> y comprueba con <code>ldd</code>. El .elf usa solo bibliotecas del sistema (libc y libX11):",
+"buildLinText": "Genera <code>dist/cue2chd-&lt;versión&gt;-linux-&lt;arquitectura&gt;.elf</code>, copia los iconos PNG oficiales a <code>dist/icones/</code> y comprueba con <code>ldd</code>. En Linux x86_64, si están disponibles el objetivo <code>aarch64-unknown-linux-gnu</code>, el enlazador cruzado y la libX11 arm64, genera también el <code>.elf</code> ARM64; si falta algo, avisa qué instalar sin romper el nativo (el camino inverso también funciona). El .elf usa solo bibliotecas del sistema (directas: libc y libX11):",
 "ariaCodeLin": "Comandos para compilar y abrir CUE2CHD en Linux",
 "codeLin": "./ferramentas/compilar.sh\n./dist/cue2chd-<versión>-linux-x86_64.elf\n./dist/cue2chd-<versión>-linux-x86_64.elf ajuda",
-"buildMacText": "Genera <code>dist/CUE2CHD-&lt;versión&gt;-macos-&lt;arquitectura&gt;.dmg</code> con <code>CUE2CHD.app</code> dentro, más el ejecutable suelto para la CLI; comprueba con <code>otool -L</code>. Sin firma ni notarización: el DMG se crea con el <code>hdiutil</code> del propio macOS:",
+"buildMacText": "Genera <code>dist/CUE2CHD-&lt;versión&gt;-macos-&lt;arquitectura&gt;.dmg</code> con <code>CUE2CHD.app</code> dentro, más el ejecutable suelto para la CLI; comprueba con <code>otool -L</code>. Sin firma ni notarización: el DMG se crea con el <code>hdiutil</code> del propio macOS. O instala con Homebrew (tap propio, compila desde el código fuente de la release): <code>brew tap devv-gabriel/tap &amp;&amp; brew install cue2chd</code>. Compilándolo tú mismo:",
 "ariaCodeMac": "Comandos para compilar y abrir CUE2CHD en macOS",
 "codeMac": "./ferramentas/compilar.sh\nopen dist/CUE2CHD-<versión>-macos-arm64.dmg\n./dist/cue2chd-<versión>-macos-arm64 ajuda",
 "buildOtherTitle": "Otros sistemas (versión CLI)",
@@ -974,23 +974,23 @@ const textos = {
 "buildArmNoteText": "Sin el objetivo ARM64 instalado, el script avisa cómo instalarlo y genera solo el .exe nativo, sin error. La compilación cruzada también necesita el enlazador ARM64 de Visual Studio; si falta, el script avisa de que el ARM64 no salió y mantiene listo el x86-64. Y el .exe ARM64 solo se confirma ejecutándolo en una máquina Windows ARM de verdad: compilar no prueba que se abra. Mientras tanto, el .exe x86-64 también funciona en Windows ARM mediante la emulación del propio sistema.",
 "useTitle": "Cómo usar",
 "guiTitle": "En la ventana (Windows, Linux y macOS)",
-"guiText": "Arrastra el <code>.cue</code> a la ventana o haz clic en <strong>Selecionar...</strong> (Seleccionar...), elige CHD, ISO o ambos y haz clic en <strong>Converter</strong> (Convertir). El botón <strong>Sobre</strong> (Acerca de) muestra el nombre, la versión, la licencia, el desarrollador y la tabla de plataformas.",
+"guiText": "Arrastra el <code>.cue</code> a la ventana o haz clic en <strong>Selecionar...</strong> (Seleccionar...), elige CHD, ISO o ambos y haz clic en <strong>Converter</strong> (Convertir). El grupo <strong>Opções experimentais (padrão: estável)</strong> (Opciones experimentales, predeterminado: estable) trae WAVE/MP3 en el CUE, subcanal y sector ISO: todo desactivado/en el predeterminado hasta que lo actives. El botón <strong>Sobre</strong> (Acerca de) muestra el nombre, la versión, la licencia, el desarrollador y la tabla de plataformas.",
 "cliNotesTitle": "Reglas de la línea de comandos",
-"cliNote1": "<code>--sem-compressao</code> puede ir antes o después de la salida; una opción desconocida, un argumento de más o un comando desconocido es un error de uso: nada se ignora en silencio.",
+"cliNote1": "<code>--sem-compressao</code> puede ir antes o después de la salida; una opción desconocida, un argumento de más o un comando desconocido es un error de uso: nada se ignora en silencio. Experimentales (desactivadas por defecto): <code>--experimental-audio</code>, <code>--subcanal=preservar|gerar|descartar</code>, <code>--iso-setor=2048|2324|2336</code> y, en <code>verificar</code>/<code>extrair</code>, <code>--experimental-leitura-chd</code>.",
 "cliNote2": "Códigos de salida: <code>0</code> éxito, <code>1</code> error de ejecución, <code>2</code> error de uso.",
 "cliNote3": "La salida sobrescribe un archivo existente, pero nunca la entrada: apuntar la salida al .cue, a sus .bin o al .chd de origen se rechaza.",
 "cliNote4": "La escritura va primero a un temporal junto al destino y solo lo sustituye tras el éxito completo: si hay un error, el destino anterior queda intacto y no sobra ningún archivo parcial.",
 "ariaCodeCli": "Comandos de la línea de comandos de CUE2CHD",
-"codeCli": "cue2chd gui\ncue2chd info <juego.cue>\ncue2chd chd <juego.cue> [salida.chd] [--sem-compressao]\ncue2chd iso <juego.cue> [salida.iso]\ncue2chd ambos <juego.cue> [carpeta-de-salida]\ncue2chd verificar <juego.chd>\ncue2chd info-chd <juego.chd>\ncue2chd extrair <juego.chd> [salida.cue]\ncue2chd ajuda | versao",
+"codeCli": "cue2chd gui [jogo.cue]\ncue2chd info <juego.cue>\ncue2chd chd <juego.cue> [salida.chd] [--sem-compressao]\ncue2chd iso <juego.cue> [salida.iso]\ncue2chd ambos <juego.cue> [carpeta-de-salida]\ncue2chd verificar <juego.chd>\ncue2chd info-chd <juego.chd>\ncue2chd extrair <juego.chd> [salida.cue]\ncue2chd ajuda | versao",
 "cliNote5": "<code>extrair</code> genera el par <code>salida.cue</code> + <code>salida.bin</code> (la salida pedida es el <code>.cue</code>); <code>ambos</code> exige que la carpeta de salida ya exista y comprueba el disco antes de escribir cualquiera de los dos archivos.",
 "cliNote6": "Un nombre de archivo que empieza con <code>-</code> necesita <code>--</code> antes: <code>cue2chd info -- -juego.cue</code>.",
 "limitsTitle": "Límites honestos",
 "limitsLead": "Lo que CUE2CHD no hace, dicho claramente y sin letra pequeña:",
-"limit1": "Los archivos de audio <code>WAVE</code>/<code>MP3</code> en el CUE no se aceptan (conviértelos antes a BIN).",
-"limit2": "El subcanal solo se preserva si el BIN ya viene en sectores de 2448 bytes.",
-"limit3": "La lectura de CHD (<code>verificar</code>/<code>extrair</code>) cubre los códecs <code>cdzl</code>, <code>zlib</code> y sin compresión; los CHD de otras herramientas con <code>cdlz</code>/<code>cdfl</code> y eliminación de sync/ECC no se leen aquí: el foco es la escritura.",
-"limit4": "El ISO de una pista MODE2 forma 2 guarda los primeros 2048 bytes de cada sector.",
-"limit5": "El icono integrado en el .exe lo enlaza el enlazador del objetivo Windows MSVC (x86-64 y ARM64); el objetivo Windows-GNU (MinGW) no se ha validado.",
+"limit1": "Experimental (desactivado por defecto): aceptar <code>WAVE</code>/<code>MP3</code> en el CUE, decodificado a audio de CD. Sin activarlo, sigue rechazado como antes.",
+"limit2": "Experimental: subcanal preservar (predeterminado) / generar sintético P/Q (no es el original) / descartar.",
+"limit3": "Experimental: lectura de CHD <code>cdlz</code>/<code>cdfl</code>/<code>lzma</code> y sync/ECC eliminado de otras herramientas, validada contra chdman. Sin activarlo, solo <code>cdzl</code>/<code>zlib</code>/sin compresión.",
+"limit4": "Experimental: ISO con sector 2324 (MODE2 forma 2 completa) o 2336; el predeterminado 2048 continúa, y muchos emuladores no leen 2324/2336 como ISO.",
+"limit5": "El icono integrado en el .exe (RT_ICON en 7 tamaños + RT_GROUP_ICON) se comprobó enlazando en los objetivos Windows-GNU/MinGW x86-64 y ARM64 y con el check de los objetivos MSVC; abrirlo en un Windows de verdad es la confirmación final.",
 "limit6": "En Linux, Wayland puro sin XWayland no abre la ventana; usa la CLI. En macOS, el .app/.dmg no está firmado ni notarizado.",
 "validTitle": "Validador independiente de CHD",
 "validText": "El proyecto incluye <code>ferramentas/validar_chd.py</code>, un validador independiente (Python + zlib) que comprueba el encabezado, los metadatos, el mapa, los CRC, DEFLATE y el SHA-1 de los CHD generados. Códigos de salida: <code>0</code> válido, <code>1</code> inválido/ilegible (con el motivo, sin traceback), <code>2</code> error de uso. Cubre <code>cdzl</code> y sin compresión; un CHD con <code>cdlz</code>/<code>cdfl</code> se rechaza indicando el motivo.",

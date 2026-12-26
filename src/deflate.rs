@@ -362,13 +362,15 @@ pub fn comprimir(dados: &[u8]) -> Vec<u8> {
     freq_lit[256] = 1;
     for s in &simbolos {
         match *s {
-            Simbolo::Literal(b) => freq_lit[b as usize] += 1,
+            Simbolo::Literal(b) => freq_lit[b as usize] = freq_lit[b as usize].saturating_add(1),
             Simbolo::Copia {
                 comprimento,
                 distancia,
             } => {
-                freq_lit[simbolo_comprimento(comprimento).0] += 1;
-                freq_dist[simbolo_distancia(distancia).0] += 1;
+                let indice = simbolo_comprimento(comprimento).0;
+                freq_lit[indice] = freq_lit[indice].saturating_add(1);
+                let indice = simbolo_distancia(distancia).0;
+                freq_dist[indice] = freq_dist[indice].saturating_add(1);
             }
         }
     }
@@ -508,7 +510,10 @@ pub fn comprimir(dados: &[u8]) -> Vec<u8> {
 struct LeitorBits<'a> {
     dados: &'a [u8],
     posicao: usize,
-    acumulador: u32,
+    // u64: com u32, ler 32 bits fazia (1 << 32) e acumulador >> 32,
+    // panic de shift em debug. Os chamadores leem no máximo 16, mas
+    // a guarda abaixo promete até 32 e tem de cumprir.
+    acumulador: u64,
     bits: u32,
 }
 
@@ -532,11 +537,11 @@ impl<'a> LeitorBits<'a> {
             if self.posicao >= self.dados.len() {
                 return Err("fluxo DEFLATE truncado".to_string());
             }
-            self.acumulador |= (self.dados[self.posicao] as u32) << self.bits;
+            self.acumulador |= (self.dados[self.posicao] as u64) << self.bits;
             self.posicao += 1;
             self.bits += 8;
         }
-        let valor = self.acumulador & ((1u32 << quantidade) - 1);
+        let valor = (self.acumulador & ((1u64 << quantidade) - 1)) as u32;
         self.acumulador >>= quantidade;
         self.bits -= quantidade;
         Ok(valor)

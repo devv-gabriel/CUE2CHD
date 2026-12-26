@@ -14,7 +14,9 @@
 //! (FFI direto, sem biblioteca gráfica externa). Versão-sistema: Windows —
 //! GUI nativa Win32 (executável único cue2chd: GUI sem argumentos, CLI com comandos).
 
-use crate::conversao::{self, Formato};
+use crate::conversao::{self, Formato, OpcoesConversao};
+use crate::disco::ModoSubcanal;
+use crate::iso::TamanhoSetorIso;
 use crate::plataforma;
 use crate::{NOME, VERSAO};
 use std::collections::VecDeque;
@@ -32,6 +34,7 @@ const WS_VISIBLE: u32 = 0x10000000;
 const WS_CHILD: u32 = 0x40000000;
 const WS_BORDER: u32 = 0x00800000;
 const WS_TABSTOP: u32 = 0x00010000;
+const WS_GROUP: u32 = 0x00020000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_MULTILINE: u32 = 0x0004;
 const ES_READONLY: u32 = 0x0800;
@@ -44,6 +47,10 @@ const BS_GROUPBOX: u32 = 0x0007;
 const WM_DESTROY: u32 = 0x0002;
 const WM_CLOSE: u32 = 0x0010;
 const EM_LIMITTEXT: u32 = 0x00c5;
+const EM_SETSEL: u32 = 0x00b1;
+const EM_SCROLLCARET: u32 = 0x00b7;
+const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_SIZE: u32 = 0x0005;
 const WM_SETICON: u32 = 0x0080;
 const WM_COMMAND: u32 = 0x0111;
 const WM_DROPFILES: u32 = 0x0233;
@@ -65,6 +72,13 @@ const ID_CONVERTER: usize = 107;
 const ID_SOBRE: usize = 108;
 const ID_PROGRESSO: usize = 109;
 const ID_REGISTRO: usize = 110;
+const ID_AUDIO_EXPERIMENTAL: usize = 111;
+const ID_SUBCANAL_PRESERVAR: usize = 112;
+const ID_SUBCANAL_GERAR: usize = 113;
+const ID_SUBCANAL_DESCARTAR: usize = 114;
+const ID_SETOR_2048: usize = 115;
+const ID_SETOR_2324: usize = 116;
+const ID_SETOR_2336: usize = 117;
 
 static FILA_MENSAGENS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static JANELA_PRINCIPAL: Mutex<usize> = Mutex::new(0);
@@ -109,6 +123,31 @@ struct Msg {
     // estrutura ficava 8 bytes menor que a do sistema e o
     // GetMessageW escrevia além do fim da variável na pilha.
     privado: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PontoWin {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct MinMaxInfo {
+    reservado: PontoWin,
+    tamanho_maximo: PontoWin,
+    posicao_maxima: PontoWin,
+    rastreio_minimo: PontoWin,
+    rastreio_maximo: PontoWin,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct RetanguloWin {
+    esquerda: i32,
+    topo: i32,
+    direita: i32,
+    fundo: i32,
 }
 
 #[repr(C)]
@@ -185,6 +224,16 @@ extern "system" {
     fn GetWindowTextLengthW(janela: Handle) -> i32;
     fn MessageBoxW(dono: Handle, texto: *const u16, titulo: *const u16, tipo: u32) -> i32;
     fn EnableWindow(janela: Handle, habilitar: i32) -> i32;
+    fn IsDialogMessageW(janela: Handle, msg: *mut Msg) -> i32;
+    fn GetClientRect(janela: Handle, retangulo: *mut RetanguloWin) -> i32;
+    fn MoveWindow(
+        janela: Handle,
+        x: i32,
+        y: i32,
+        largura: i32,
+        altura: i32,
+        redesenhar: i32,
+    ) -> i32;
     fn LoadCursorW(instancia: Handle, nome: *const u16) -> Handle;
     fn LoadIconW(instancia: Handle, nome: *const u16) -> Handle;
 }
@@ -278,7 +327,14 @@ fn caminho_do_campo(janela: Handle, id: usize) -> OsString {
         .rposition(|c| !eh_espaco(c))
         .map(|i| i + 1)
         .unwrap_or(inicio);
-    OsString::from_wide(&largo[inicio..fim])
+    let fatia = &largo[inicio..fim];
+    // Copiar caminho do Explorer/terminal traz aspas envolventes.
+    let fatia = if fatia.len() >= 2 && fatia[0] == 0x22 && fatia[fatia.len() - 1] == 0x22 {
+        &fatia[1..fatia.len() - 1]
+    } else {
+        fatia
+    };
+    OsString::from_wide(fatia)
 }
 
 /// Escreve UTF-16 exato no campo do .cue (arrastar-e-soltar e diálogo
@@ -298,6 +354,37 @@ fn definir_campo_cue(janela: Handle, caminho: &[u16]) {
     }
 }
 
+/// Controles travados durante a conversão (tudo menos Sobre):
+/// mudar formato/opções/caminho no meio não afeta a conversão em
+/// curso e só confunde o que está saindo.
+const IDS_TRAVADOS: [usize; 14] = [
+    ID_CAMPO_CUE,
+    ID_SELECIONAR,
+    ID_RADIO_CHD,
+    ID_RADIO_ISO,
+    ID_RADIO_AMBOS,
+    ID_SEM_COMPRESSAO,
+    ID_CONVERTER,
+    ID_AUDIO_EXPERIMENTAL,
+    ID_SUBCANAL_PRESERVAR,
+    ID_SUBCANAL_GERAR,
+    ID_SUBCANAL_DESCARTAR,
+    ID_SETOR_2048,
+    ID_SETOR_2324,
+    ID_SETOR_2336,
+];
+
+unsafe fn travar_controles(janela: Handle, travar: bool) {
+    unsafe {
+        for id in IDS_TRAVADOS {
+            let controle = GetDlgItem(janela, id as i32);
+            if !controle.is_null() {
+                EnableWindow(controle, if travar { 0 } else { 1 });
+            }
+        }
+    }
+}
+
 fn marcado(janela: Handle, id: usize) -> bool {
     unsafe {
         let controle = GetDlgItem(janela, id as i32);
@@ -309,7 +396,12 @@ fn marcado(janela: Handle, id: usize) -> bool {
 /// devolve `false` (e desmarca) se a thread não pôde ser criada. A
 /// thread só fala com a interface por `PostMessageW` + fila protegida,
 /// nunca chamando a API da janela diretamente.
-fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) -> bool {
+fn converter_em_segundo_plano(
+    cue: PathBuf,
+    formato: Formato,
+    sem_compressao: bool,
+    opcoes: OpcoesConversao,
+) -> bool {
     let janela = *travar(&JANELA_PRINCIPAL);
     let resultado = std::thread::Builder::new()
         .name("conversao".to_string())
@@ -319,23 +411,32 @@ fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bo
                     unsafe { PostMessageW(janela as Handle, mensagem, w, 0) };
                 }
             };
+            let mut ultimo_porcento: Option<u128> = None;
             let mut progresso = |feito: u64, total: u64| {
                 // u128: feito * 100 não estoura, e o teto é 100%.
+                // Só posta quando o porcento muda: o ISO chama por
+                // setor e inundava a fila de mensagens da janela
+                // (limite do sistema ~10 mil, o resto se perdia e o
+                // registro atrasava atrás do progresso).
                 let porcento = if total == 0 {
                     100
                 } else {
                     ((feito as u128 * 100) / total as u128).min(100)
                 };
-                avisar(WM_APP + 1, porcento as usize);
+                if ultimo_porcento != Some(porcento) {
+                    ultimo_porcento = Some(porcento);
+                    avisar(WM_APP + 1, porcento as usize);
+                }
             };
             let mut registrar_linha = |linha: String| registrar(linha);
             // Um pânico na conversão não pode deixar o botão Converter
             // desligado para sempre nem a janela impossível de fechar.
             let desfecho = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                conversao::converter(
+                conversao::converter_com_opcoes(
                     &cue,
                     formato,
                     sem_compressao,
+                    opcoes,
                     &mut registrar_linha,
                     &mut progresso,
                 )
@@ -383,6 +484,36 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
                     DefWindowProcW(janela, mensagem, w, l)
                 }
             }
+            WM_GETMINMAXINFO => {
+                // Abaixo do tamanho de desenho os controles fixos
+                // ficavam cortados sem rolagem.
+                if l != 0 {
+                    let info = &mut *(l as *mut MinMaxInfo);
+                    info.rastreio_minimo = PontoWin { x: 640, y: 652 };
+                }
+                0
+            }
+            WM_SIZE => {
+                // Campo, progresso e registro acompanham a janela;
+                // o resto do desenho é fixo à esquerda/topo.
+                let mut cliente = RetanguloWin::default();
+                if GetClientRect(janela, &mut cliente) != 0 {
+                    let largura = cliente.direita - cliente.esquerda;
+                    let altura = cliente.fundo - cliente.topo;
+                    let util = (largura - 32).max(0);
+                    let mover = |id: usize, x: i32, y: i32, larg: i32, alt: i32| {
+                        let controle = GetDlgItem(janela, id as i32);
+                        if !controle.is_null() {
+                            MoveWindow(controle, x, y, larg.max(0), alt.max(0), 1);
+                        }
+                    };
+                    mover(ID_CAMPO_CUE, 16, 38, (util - 120).max(0), 26);
+                    mover(ID_SELECIONAR, 16 + util - 110, 38, 110, 26);
+                    mover(ID_PROGRESSO, 266, 290, (util - 250).max(0), 22);
+                    mover(ID_REGISTRO, 16, 374, util, (altura - 390).max(60));
+                }
+                0
+            }
             WM_DESTROY => {
                 *travar(&JANELA_PRINCIPAL) = 0;
                 PostQuitMessage(0);
@@ -390,6 +521,12 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
             }
             WM_DROPFILES => {
                 let soltar = w as Handle;
+                if EM_CONVERSAO.load(Ordering::SeqCst) {
+                    if !soltar.is_null() {
+                        DragFinish(soltar);
+                    }
+                    return 0;
+                }
                 if !soltar.is_null() {
                     // Primeiro pergunta o tamanho: caminho longo (acima
                     // de 1024 caracteres) não pode ser truncado em
@@ -467,10 +604,26 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
                         } else {
                             Formato::Chd
                         };
-                        let botao = GetDlgItem(janela, ID_CONVERTER as i32);
-                        if !botao.is_null() {
-                            EnableWindow(botao, 0);
-                        }
+                        // Experimentais: padrão estável (caixa desligada,
+                        // preservar, 2048); só mudam por escolha explícita.
+                        let opcoes = OpcoesConversao {
+                            aceitar_audio_experimental: marcado(janela, ID_AUDIO_EXPERIMENTAL),
+                            subcanal: if marcado(janela, ID_SUBCANAL_GERAR) {
+                                ModoSubcanal::Gerar
+                            } else if marcado(janela, ID_SUBCANAL_DESCARTAR) {
+                                ModoSubcanal::Descartar
+                            } else {
+                                ModoSubcanal::Preservar
+                            },
+                            setor_iso: if marcado(janela, ID_SETOR_2324) {
+                                TamanhoSetorIso::Experimental2324
+                            } else if marcado(janela, ID_SETOR_2336) {
+                                TamanhoSetorIso::Experimental2336
+                            } else {
+                                TamanhoSetorIso::Padrao2048
+                            },
+                        };
+                        travar_controles(janela, true);
                         let progresso = GetDlgItem(janela, ID_PROGRESSO as i32);
                         if !progresso.is_null() {
                             SendMessageW(progresso, PBM_SETPOS, 0, 0);
@@ -479,11 +632,10 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
                             PathBuf::from(caminho),
                             formato,
                             marcado(janela, ID_SEM_COMPRESSAO),
+                            opcoes,
                         );
                         if !iniciou {
-                            if !botao.is_null() {
-                                EnableWindow(botao, 1);
-                            }
+                            travar_controles(janela, false);
                             let texto = largo(
                                 "Não foi possível iniciar a conversão \
                                  (falha ao criar a thread de trabalho).",
@@ -522,15 +674,18 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
                             novo.drain(..corte);
                         }
                         SetWindowTextW(registro, largo(&novo).as_ptr());
+                        // SetWindowText volta a seleção/scroll para o
+                        // começo: sem isto o registro parecia parado
+                        // no início durante a conversão inteira.
+                        let fim_texto: usize = novo.chars().map(|c| c.len_utf16()).sum();
+                        SendMessageW(registro, EM_SETSEL, fim_texto, fim_texto as isize);
+                        SendMessageW(registro, EM_SCROLLCARET, 0, 0);
                     }
                 }
                 0
             }
             m if m == WM_APP + 3 => {
-                let botao = GetDlgItem(janela, ID_CONVERTER as i32);
-                if !botao.is_null() {
-                    EnableWindow(botao, 1);
-                }
+                travar_controles(janela, false);
                 0
             }
             _ => DefWindowProcW(janela, mensagem, w, l),
@@ -538,6 +693,9 @@ unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize
     }
 }
 
+// Espelha os parâmetros do CreateWindowExW do Win32; agrupar numa
+// struct só para calar o clippy pioraria a leitura das chamadas.
+#[allow(clippy::too_many_arguments)]
 fn controle(
     pai: Handle,
     instancia: Handle,
@@ -575,7 +733,9 @@ fn controle(
     }
 }
 
-pub fn executar() {
+// manual_dangling_ptr: ver MAKEINTRESOURCE no WndClassW abaixo.
+#[allow(clippy::manual_dangling_ptr)]
+pub fn executar_com_caminho(caminho_inicial: Option<PathBuf>) {
     unsafe {
         // Executável único de console (para a CLI funcionar): ao abrir a
         // GUI, solta o console para não ficar janela preta atrás.
@@ -591,6 +751,10 @@ pub fn executar() {
             instancia,
             // Ícone oficial embutido como recurso (RT_GROUP_ICON id 1,
             // gerado pelo build.rs a partir de icones/cue2chd.ico).
+            // MAKEINTRESOURCE: o Win32 espera o id do recurso (1) e o
+            // do cursor padrão (32512) disfarçados de ponteiro. Não é
+            // ponteiro pendurado: ptr::dangling() aqui quebraria o
+            // ícone/cursor, por isso o allow em vez da "correção".
             icone: LoadIconW(instancia, 1 as *const u16),
             cursor: LoadCursorW(std::ptr::null_mut(), 32512 as *const u16),
             fundo: (5 + 1) as Handle, // COLOR_WINDOW + 1
@@ -614,7 +778,7 @@ pub fn executar() {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             640,
-            520,
+            652,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             instancia,
@@ -666,6 +830,11 @@ pub fn executar() {
             // longo colado/arrastado não é cortado no meio.
             SendMessageW(campo_cue, EM_LIMITTEXT, 0, 0);
         }
+        if let Some(caminho) = &caminho_inicial {
+            // Abrir com o CUE2CHD: campo já preenchido, UTF-16 exato.
+            let largo_caminho: Vec<u16> = caminho.as_os_str().encode_wide().collect();
+            definir_campo_cue(janela, &largo_caminho);
+        }
         controle(
             janela,
             instancia,
@@ -696,7 +865,7 @@ pub fn executar() {
             instancia,
             "BUTTON",
             "CHD (disco completo, com áudio)",
-            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
             28,
             98,
             260,
@@ -732,7 +901,7 @@ pub fn executar() {
             instancia,
             "BUTTON",
             "CHD sem compressão",
-            WS_TABSTOP | BS_AUTOCHECKBOX,
+            WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
             300,
             118,
             200,
@@ -743,14 +912,156 @@ pub fn executar() {
             SendMessageW(radio_chd, BM_SETCHECK, 1, 0);
         }
 
+        // Opções experimentais: nascem desligadas/no padrão estável.
+        // Cada conjunto de radios abre o próprio grupo (WS_GROUP),
+        // para um conjunto não desmarcar o outro.
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Opções experimentais (padrão: estável)",
+            BS_GROUPBOX,
+            16,
+            148,
+            600,
+            128,
+            0,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Experimental: aceitar WAVE/MP3 no CUE",
+            WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
+            28,
+            170,
+            560,
+            22,
+            ID_AUDIO_EXPERIMENTAL,
+        );
+        controle(
+            janela,
+            instancia,
+            "STATIC",
+            "Subcanal (experimental):",
+            0,
+            28,
+            196,
+            180,
+            22,
+            0,
+        );
+        let radio_sub_preservar = controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Preservar (padrão)",
+            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+            212,
+            194,
+            140,
+            22,
+            ID_SUBCANAL_PRESERVAR,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Gerar",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            356,
+            194,
+            72,
+            22,
+            ID_SUBCANAL_GERAR,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Descartar",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            432,
+            194,
+            104,
+            22,
+            ID_SUBCANAL_DESCARTAR,
+        );
+        controle(
+            janela,
+            instancia,
+            "STATIC",
+            "Aviso: gerar cria subcanal sintético, não é o original do disco.",
+            0,
+            28,
+            220,
+            560,
+            22,
+            0,
+        );
+        controle(
+            janela,
+            instancia,
+            "STATIC",
+            "Setor ISO (experimental):",
+            0,
+            28,
+            244,
+            180,
+            22,
+            0,
+        );
+        let radio_setor_2048 = controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "2048 (padrão)",
+            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+            212,
+            242,
+            124,
+            22,
+            ID_SETOR_2048,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "2324",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            340,
+            242,
+            72,
+            22,
+            ID_SETOR_2324,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "2336",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            416,
+            242,
+            72,
+            22,
+            ID_SETOR_2336,
+        );
+        if !radio_sub_preservar.is_null() {
+            SendMessageW(radio_sub_preservar, BM_SETCHECK, 1, 0);
+        }
+        if !radio_setor_2048.is_null() {
+            SendMessageW(radio_setor_2048, BM_SETCHECK, 1, 0);
+        }
+
         controle(
             janela,
             instancia,
             "BUTTON",
             "Converter",
-            WS_TABSTOP | BS_PUSHBUTTON,
+            WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON,
             16,
-            152,
+            284,
             140,
             34,
             ID_CONVERTER,
@@ -762,7 +1073,7 @@ pub fn executar() {
             "Sobre",
             WS_TABSTOP | BS_PUSHBUTTON,
             166,
-            152,
+            284,
             90,
             34,
             ID_SOBRE,
@@ -774,7 +1085,7 @@ pub fn executar() {
             "",
             WS_BORDER,
             266,
-            158,
+            290,
             350,
             22,
             ID_PROGRESSO,
@@ -787,7 +1098,7 @@ pub fn executar() {
             plataforma::TEXTO_ISO,
             0,
             16,
-            194,
+            326,
             600,
             42,
             0,
@@ -799,7 +1110,7 @@ pub fn executar() {
             "",
             WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
             16,
-            242,
+            374,
             600,
             226,
             ID_REGISTRO,
@@ -818,8 +1129,14 @@ pub fn executar() {
             if resultado <= 0 {
                 break;
             }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            // IsDialogMessage dá Tab/Shift+Tab entre controles e
+            // setas nos radios (WS_TABSTOP sozinho não faz isso numa
+            // janela comum). Enter/Esc viram IDOK/IDCANCEL, que o
+            // procedimento ignora.
+            if IsDialogMessageW(janela, &mut msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
 }

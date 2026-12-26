@@ -1,11 +1,52 @@
-/target
-/dist
+# CUE2CHD — artefatos de compilação e distribuição (não versionar)
+/target/
+/dist/
+*.dmg
+*.exe
+*.elf
+*.app/
+*.msi
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+
+# Imagens de disco e dados de teste locais (nunca versionar ROMs/jogos)
+*.bin
+*.cue
 *.chd
 *.iso
-__pycache__/
-.DS_Store
-Thumbs.db
-# Temporários da CLI/scripts se o processo morrer no meio da gravação.
+*.img
+*.ccd
+*.sub
+*.wav
+*.mp3
+
+# Temporários da conversão e dos scripts
 .*.cue2chd-tmp-*
 .dist-tmp-*
 .cue2chd-tmp-*
+*.tmp
+*.part
+*.partial
+*.log
+
+# Python (ferramentas de manutenção)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editores e sistema operacional
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Fixtures dos testes experimentais: sem exceção, o clone/release
+# ficava sem elas e a suíte quebrava (os padrões *.chd/*.mp3 acima
+# as escondiam do Git).
+!tests/dados/*.chd
+!tests/dados/*.mp3
