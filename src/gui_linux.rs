@@ -12,13 +12,13 @@
 
 //! GUI nativa do Linux: janela X11 escrita à mão sobre a libX11 do sistema
 //! (FFI direto, sem biblioteca gráfica externa, sem crate).
-//! Versão-sistema: Linux — GUI nativa X11 (cue2chd-gui) + CLI completa
+//! Versão-sistema: Linux — GUI nativa X11 (executável único cue2chd) + CLI completa
 //! (cue2chd). Em sessão Wayland ela roda via XWayland; sem servidor X
 //! (Wayland puro sem XWayland, ou sem tela), avisa e aponta para a CLI.
 
-use conversor_cue_bin::conversao::{self, Formato};
-use conversor_cue_bin::plataforma;
-use conversor_cue_bin::{NOME, VERSAO};
+use crate::conversao::{self, Formato};
+use crate::plataforma;
+use crate::{icone, NOME, VERSAO};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
 use std::path::PathBuf;
@@ -921,6 +921,33 @@ pub fn executar() {
             &versao_xdnd as *const c_long as *const c_uchar,
             1,
         );
+        // Ícone oficial da janela (_NET_WM_ICON, ARGB de 32 bits):
+        // 64x64 e 32x32 embutidos no executável.
+        {
+            let mut dados: Vec<c_ulong> = Vec::new();
+            for (lado, rgba) in [(64usize, icone::ICONE_64_RGBA), (32, icone::ICONE_32_RGBA)] {
+                dados.push(lado as c_ulong);
+                dados.push(lado as c_ulong);
+                for pixel in rgba.chunks_exact(4) {
+                    dados.push(
+                        ((pixel[3] as c_ulong) << 24)
+                            | ((pixel[0] as c_ulong) << 16)
+                            | ((pixel[1] as c_ulong) << 8)
+                            | pixel[2] as c_ulong,
+                    );
+                }
+            }
+            XChangeProperty(
+                display,
+                janela_id,
+                atomo("_NET_WM_ICON"),
+                XA_ATOM + 2, // XA_CARDINAL = 6
+                32,
+                PROP_MODE_REPLACE,
+                dados.as_ptr() as *const c_uchar,
+                dados.len() as c_int,
+            );
+        }
         XMapWindow(display, janela_id);
         XFlush(display);
 

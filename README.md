@@ -6,25 +6,28 @@ Conversor de imagens **CUE/BIN** para **CHD v5** e **ISO 9660**, em Rust puro.
   SHA-1, MD5 e CRC são implementados neste projeto.
 - **Qualquer sistema operacional** — mesmo código em todo sistema que o
   Rust compilar.
-- **Binário único, sem DLL e sem runtime** — a GUI de cada sistema usa só
-  a API gráfica do próprio sistema (Win32 no Windows, X11 no Linux,
+- **Executável único por plataforma, sem DLL do projeto e sem runtime** —
+  GUI e CLI moram no mesmo binário `cue2chd`: sem argumentos abre a GUI
+  (Windows/Linux/macOS), com comandos é a CLI. A GUI de cada sistema usa
+  só a API gráfica do próprio sistema (Win32 no Windows, X11 no Linux,
   Cocoa/AppKit no macOS), via FFI direto, sem biblioteca externa.
 
 ## Plataformas e interfaces
 
 | Sistema | Interface |
 |---|---|
-| **Windows** | GUI nativa Win32 (`cue2chd-gui.exe`) + CLI completa (`cue2chd.exe`) |
-| **Linux** | GUI nativa X11 (`cue2chd-gui`; em sessão Wayland, via XWayland) + CLI completa |
-| **macOS** | GUI nativa Cocoa/AppKit (`cue2chd-gui`) + CLI completa |
-| **Outros sistemas** | **versão CLI**: só a linha de comando completa (`cue2chd`), que avisa isso ao iniciar. Sem GUI nesses sistemas |
+| **Windows** | `dist/cue2chd-<versão>-windows-x86_64.exe` com ícone oficial embutido: GUI nativa Win32 sem argumentos, CLI completa com comandos |
+| **Linux** | `dist/cue2chd-<versão>-linux-x86_64.elf` com ícone oficial na janela (+ PNGs em `dist/icones/`): GUI nativa X11 sem argumentos (Wayland via XWayland), CLI completa com comandos |
+| **macOS** | `dist/CUE2CHD-<versão>.dmg` contendo `CUE2CHD.app` com ícone oficial e o executável único dentro: GUI nativa Cocoa/AppKit, CLI completa. O DMG é gerado no próprio Mac com `hdiutil` |
+| **Outros sistemas** | executável único `cue2chd`, **versão CLI**: só a linha de comando completa, que avisa isso ao iniciar. Sem GUI nesses sistemas |
 
 Isso está dito explicitamente em cada versão-sistema: na ajuda da CLI
 (`cue2chd ajuda`), na tela **Sobre** das três GUIs, no rodapé da GUI do
 Linux e na mensagem de início da CLI dos sistemas sem GUI. Limites por
 plataforma: no Linux a GUI é X11 (Wayland puro sem XWayland não abre a
 janela — a ferramenta avisa e aponta para a CLI); a GUI do macOS é
-Cocoa/AppKit e não é um `.app` assinado/notarizado; nos demais sistemas
+Cocoa/AppKit; o `.app`/`.dmg` gerado não é assinado/notarizado e o DMG
+final só nasce num Mac (ferramenta `hdiutil` do sistema); nos demais sistemas
 não há janela, só CLI.
 - Desenvolvedor: **Gabriel Santos** <dev.os@outlook.com>
 - Licença: **GNU GPL v3** (`GPL-3.0-only`), texto completo em `LICENSE`.
@@ -61,44 +64,60 @@ Saída ISO: trilha de dados extraída para setores de 2048, com validação da
 estrutura ISO 9660 (descritor primário, suplementar/Joliet, terminador e
 tamanho múltiplo de 2048).
 
-## Como compilar
+## Como gerar o executável único de cada plataforma
 
 Requisito: Rust estável (https://rustup.rs). Nada mais — sem crates para
-baixar, a compilação funciona até sem internet.
+baixar, a compilação funciona até sem internet. O script de cada sistema
+compila, copia o binário para `dist/` com nome claro de
+plataforma/arquitetura, pronto para distribuir, e mostra as dependências
+dinâmicas (só bibliotecas do próprio sistema). O executável contém GUI +
+CLI: **sem argumentos abre a janela; com comandos, é a CLI** (`ajuda`
+lista os comandos; `gui` força a janela).
 
-Windows (PowerShell), na pasta do projeto:
+Windows (PowerShell), na pasta do projeto — gera
+`dist\cue2chd-<versão>-windows-x86_64.exe` (ou `arm64`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\ferramentas\compilar.ps1
-.\target\release\cue2chd-gui.exe
+.\dist\cue2chd-1.2.0-windows-x86_64.exe
+.\dist\cue2chd-1.2.0-windows-x86_64.exe ajuda
 ```
 
-Linux (GUI nativa X11 + CLI):
+Linux — gera `dist/cue2chd-<versão>-linux-<arquitetura>.elf`, copia os
+ícones PNG oficiais para `dist/icones/` e confere com `ldd`. O `.elf`
+roda em qualquer distribuição Linux da mesma arquitetura (só usa
+bibliotecas do sistema: libc e libX11):
 
 ```bash
 ./ferramentas/compilar.sh
-./target/release/cue2chd-gui
-./target/release/cue2chd ajuda
+./dist/cue2chd-1.2.0-linux-x86_64.elf
+./dist/cue2chd-1.2.0-linux-x86_64.elf ajuda
 ```
 
-macOS (GUI nativa Cocoa/AppKit + CLI):
+macOS — gera `dist/CUE2CHD-<versão>.dmg` (imagem de disco) contendo o
+`CUE2CHD.app` com ícone oficial e o executável único dentro, mais o
+executável solto `dist/cue2chd-<versão>-macos-<arquitetura>` para a CLI;
+confere com `otool -L`. Sem assinatura/notarização; o DMG é criado com o
+`hdiutil` do próprio macOS, então o DMG final só nasce num Mac:
 
 ```bash
 ./ferramentas/compilar.sh
-./target/release/cue2chd-gui
-./target/release/cue2chd ajuda
+open dist/CUE2CHD-1.2.0.dmg
+./dist/cue2chd-1.2.0-macos-arm64 ajuda
 ```
 
-Outros sistemas (versão CLI, sem GUI):
+Outros sistemas (versão CLI, sem GUI) — o script gera
+`dist/cue2chd-<versão>-<sistema>-<arquitetura>`:
 
 ```bash
-cargo build --release
-./target/release/cue2chd ajuda
+./ferramentas/compilar.sh
+./dist/cue2chd-1.2.0-freebsd-x86_64 ajuda
 ```
 
 ## Como usar (CLI)
 
 ```text
+cue2chd gui
 cue2chd info <jogo.cue>
 cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]
 cue2chd iso <jogo.cue> [saida.iso]
@@ -113,6 +132,16 @@ clique em **Selecionar...**, escolha CHD, ISO ou os dois e clique em
 **Converter**. O botão **Sobre** mostra nome, versão, licença,
 desenvolvedor e a tabela de plataformas. Nos outros sistemas, a mesma
 conversão é feita pela CLI (`cue2chd ambos jogo.cue`).
+
+## Ícone oficial
+
+A arte oficial fica em `icones/cue2chd-original.jpeg` e `icones/cue2chd.png`; os formatos
+gerados dela (`cue2chd.ico`, `cue2chd.icns`, PNGs de 16 a 1024 e RGBA
+embutido) vão no repositório e entram no executável: recurso do `.exe`
+no Windows (gerado pelo `build.rs`, sem compilador de recursos), janela
+X11 no Linux (`_NET_WM_ICON`), Dock/janela e `.app`/`.dmg` no macOS.
+Para regenerar: `python3 ferramentas/gerar-icones.py` (Pillow só nessa
+ferramenta de manutenção; o programa continua zero dependência).
 
 ## Limites honestos
 

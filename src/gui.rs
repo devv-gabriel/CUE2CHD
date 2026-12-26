@@ -14,8 +14,10 @@
 //! - Windows: Win32 (`gui_windows.rs`)
 //! - Linux: X11 via FFI direto (`gui_linux.rs`; Wayland via XWayland)
 //! - macOS: Cocoa/AppKit via FFI Objective-C (`gui_macos.rs`)
-//! - Outros sistemas: **versão CLI** — este binário diz isso explicitamente
-//!   e aponta para a CLI completa (`cue2chd`).
+//! - Outros sistemas: **versão CLI** — sem GUI, diz isso explicitamente.
+//!
+//! Executável único: GUI e CLI moram no mesmo binário `cue2chd`.
+//! Sem argumentos (ou com `gui`) abre a janela; com comandos, é a CLI.
 
 #[cfg(windows)]
 #[path = "gui_windows.rs"]
@@ -29,15 +31,17 @@ mod janela;
 #[path = "gui_macos.rs"]
 mod janela;
 
+/// Abre a GUI nativa desta versão-sistema (Windows/Linux/macOS).
+/// Nos demais sistemas, explica que é a versão CLI.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn main() {
+pub fn executar() {
     janela::executar();
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn main() {
-    use conversor_cue_bin::plataforma;
-    use conversor_cue_bin::{NOME, VERSAO};
+pub fn executar() {
+    use crate::plataforma;
+    use crate::{NOME, VERSAO};
     println!("{NOME} {VERSAO} — conversor CUE/BIN para CHD e ISO");
     println!("{}", plataforma::linha_versao_sistema());
     println!();

@@ -10,11 +10,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! CLI do CUE2CHD, completa em todos os sistemas. Windows, Linux e macOS
-//! têm também a GUI nativa (`cue2chd-gui`); nos demais sistemas esta é a
-//! versão CLI e ela avisa isso ao iniciar (ver `plataforma`).
+//! Executável único do CUE2CHD: GUI + CLI no mesmo binário.
+//! Sem argumentos (ou `cue2chd gui`) abre a GUI nativa no Windows, Linux
+//! e macOS; com comandos, é a CLI completa. Nos demais sistemas é a
+//! versão CLI e avisa isso ao iniciar (ver `plataforma`).
 
 use conversor_cue_bin::chd::{self, Compressao};
+use conversor_cue_bin::gui;
 use conversor_cue_bin::disco::{self, Disco};
 use conversor_cue_bin::iso;
 use conversor_cue_bin::plataforma;
@@ -29,7 +31,8 @@ fn uso() {
     println!();
     println!("{}", plataforma::TABELA_PLATAFORMAS);
     println!();
-    println!("Uso:");
+    println!("Uso (executável único: sem argumentos abre a GUI onde há GUI):");
+    println!("  cue2chd gui");
     println!("  cue2chd info <jogo.cue>");
     println!("  cue2chd chd <jogo.cue> [saida.chd] [--sem-compressao]");
     println!("  cue2chd iso <jogo.cue> [saida.iso]");
@@ -141,7 +144,15 @@ fn executar() -> Result<(), String> {
     }
     let argumentos: Vec<String> = std::env::args().skip(1).collect();
     if argumentos.is_empty() {
-        uso();
+        if plataforma::TEM_GUI {
+            gui::executar();
+        } else {
+            uso();
+        }
+        return Ok(());
+    }
+    if argumentos[0] == "gui" {
+        gui::executar();
         return Ok(());
     }
     let comando = argumentos[0].as_str();

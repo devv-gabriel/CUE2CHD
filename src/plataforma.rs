@@ -12,10 +12,10 @@
 
 //! Qual interface cada versão-sistema do CUE2CHD tem, dito explicitamente.
 //!
-//! - Windows: GUI nativa Win32 (`cue2chd-gui`) + CLI completa (`cue2chd`).
-//! - Linux: GUI nativa X11 (`cue2chd-gui`, via XWayland em sessão Wayland)
-//!   + CLI completa (`cue2chd`).
-//! - macOS: GUI nativa Cocoa/AppKit (`cue2chd-gui`) + CLI completa.
+//! Executável único `cue2chd` por plataforma, GUI + CLI no mesmo binário:
+//! - Windows: GUI nativa Win32 + CLI completa.
+//! - Linux: GUI nativa X11 (via XWayland em sessão Wayland) + CLI completa.
+//! - macOS: GUI nativa Cocoa/AppKit + CLI completa.
 //! - Qualquer outro sistema que compilar: **versão CLI** — só a linha de
 //!   comando, completa, e ela avisa isso ao iniciar.
 
@@ -48,13 +48,13 @@ pub const TEM_GUI: bool = cfg!(any(windows, target_os = "linux", target_os = "ma
 
 /// Descrição explícita da interface desta versão-sistema.
 pub const INTERFACE: &str = if cfg!(windows) {
-    "GUI nativa Win32 (cue2chd-gui) + CLI completa (cue2chd)"
+    "executável único cue2chd (.exe, com ícone oficial): GUI nativa Win32 (sem argumentos) + CLI completa (com comandos)"
 } else if cfg!(target_os = "linux") {
-    "GUI nativa X11 (cue2chd-gui; em sessão Wayland, via XWayland) + CLI completa (cue2chd)"
+    "executável único cue2chd (.elf, com ícone oficial): GUI nativa X11 (sem argumentos; Wayland via XWayland) + CLI completa (com comandos)"
 } else if cfg!(target_os = "macos") {
-    "GUI nativa Cocoa/AppKit (cue2chd-gui) + CLI completa (cue2chd)"
+    "CUE2CHD.app dentro de imagem de disco .dmg (com ícone oficial): GUI nativa Cocoa/AppKit (sem argumentos) + CLI completa (com comandos)"
 } else {
-    "versão CLI (sem GUI neste sistema): interface é a linha de comando completa (cue2chd)"
+    "executável único cue2chd, versão CLI (sem GUI neste sistema): linha de comando completa"
 };
 
 /// Linha "versão-sistema" mostrada na ajuda, no Sobre e ao iniciar a CLI
@@ -65,12 +65,15 @@ pub fn linha_versao_sistema() -> String {
 
 /// Tabela de plataformas, igual no README, na ajuda e no Sobre.
 pub const TABELA_PLATAFORMAS: &str = "\
-Plataformas e interfaces do CUE2CHD:
-  Windows ........ GUI nativa Win32 (cue2chd-gui) + CLI completa (cue2chd)
-  Linux .......... GUI nativa X11 (cue2chd-gui; Wayland via XWayland) + CLI completa
-  macOS .......... GUI nativa Cocoa/AppKit (cue2chd-gui) + CLI completa
-  Outros sistemas  versão CLI: só a linha de comando completa (cue2chd),
-                   que avisa isso ao iniciar. Sem GUI nesses sistemas.";
+Plataformas e interfaces do CUE2CHD (executável único por plataforma):
+  Windows ........ .exe com ícone oficial: GUI nativa Win32 + CLI completa
+  Linux .......... .elf com ícone oficial: GUI nativa X11 (Wayland via
+                   XWayland) + CLI completa
+  macOS .......... .dmg com CUE2CHD.app e ícone oficial: GUI nativa
+                   Cocoa/AppKit + CLI completa
+  Outros sistemas  versão CLI: só a linha de comando completa,
+                   que avisa isso ao iniciar. Sem GUI nesses sistemas.
+  Sem argumentos abre a GUI onde há GUI; com comandos, é a CLI.";
 
 /// Texto "Sobre" comum às três GUIs e à CLI.
 pub fn texto_sobre() -> String {

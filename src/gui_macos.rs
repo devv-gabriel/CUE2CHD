@@ -12,7 +12,7 @@
 
 //! GUI nativa do macOS: janela Cocoa/AppKit escrita à mão sobre a API do
 //! sistema (FFI Objective-C direto, sem biblioteca gráfica externa).
-//! Versão-sistema: macOS — GUI nativa Cocoa/AppKit (cue2chd-gui) + CLI
+//! Versão-sistema: macOS — GUI nativa Cocoa/AppKit (executável único cue2chd) + CLI
 //! completa (cue2chd).
 //!
 //! Como funciona, sem nenhuma crate externa:
@@ -35,9 +35,9 @@
 //!   pool que o AppKit mantém por evento; a thread de conversão cria o
 //!   próprio pool ao avisar a thread principal.
 
-use conversor_cue_bin::conversao::{self, Formato};
-use conversor_cue_bin::plataforma;
-use conversor_cue_bin::{NOME, VERSAO};
+use crate::conversao::{self, Formato};
+use crate::plataforma;
+use crate::{icone, NOME, VERSAO};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -870,6 +870,20 @@ pub fn executar() {
         let controle: Id = enviar(controle, seletor("init"));
         ESTADO.lock().unwrap().controle = controle as usize;
         enviar1::<Id, ()>(aplicativo, seletor("setDelegate:"), controle);
+        // Ícone oficial (PNG embutido) no Dock e na janela.
+        {
+            let dados: Id = enviar2::<*const u8, usize, Id>(
+                classe("NSData"),
+                seletor("dataWithBytes:length:"),
+                icone::ICONE_256_PNG.as_ptr(),
+                icone::ICONE_256_PNG.len(),
+            );
+            let imagem: Id = enviar(classe("NSImage"), seletor("alloc"));
+            let imagem: Id = enviar1::<Id, Id>(imagem, seletor("initWithData:"), dados);
+            if !imagem.is_null() {
+                enviar1::<Id, ()>(aplicativo, seletor("setApplicationIconImage:"), imagem);
+            }
+        }
         montar_menu(aplicativo, controle);
 
         // Janela (origem das coordenadas no canto inferior esquerdo).

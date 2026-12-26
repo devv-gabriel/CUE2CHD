@@ -15,6 +15,8 @@
 
 pub mod chd;
 pub mod conversao;
+pub mod gui;
+pub mod icone;
 pub mod plataforma;
 pub mod deflate;
 pub mod disco;

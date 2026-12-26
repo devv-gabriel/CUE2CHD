@@ -12,11 +12,11 @@
 
 //! GUI nativa do Windows: janela Win32 escrita à mão sobre a API do sistema
 //! (FFI direto, sem biblioteca gráfica externa). Versão-sistema: Windows —
-//! GUI nativa Win32 (cue2chd-gui) + CLI completa (cue2chd).
+//! GUI nativa Win32 (executável único cue2chd: GUI sem argumentos, CLI com comandos).
 
-use conversor_cue_bin::conversao::{self, Formato};
-use conversor_cue_bin::plataforma;
-use conversor_cue_bin::{NOME, VERSAO};
+use crate::conversao::{self, Formato};
+use crate::plataforma;
+use crate::{NOME, VERSAO};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -40,6 +40,7 @@ const BS_AUTORADIOBUTTON: u32 = 0x0009;
 const BS_AUTOCHECKBOX: u32 = 0x0003;
 const BS_GROUPBOX: u32 = 0x0007;
 const WM_DESTROY: u32 = 0x0002;
+const WM_SETICON: u32 = 0x0080;
 const WM_COMMAND: u32 = 0x0111;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_SETFONT: u32 = 0x0030;
@@ -149,6 +150,7 @@ extern "system" {
     fn MessageBoxW(dono: Handle, texto: *const u16, titulo: *const u16, tipo: u32) -> i32;
     fn EnableWindow(janela: Handle, habilitar: i32) -> i32;
     fn LoadCursorW(instancia: Handle, nome: *const u16) -> Handle;
+    fn LoadIconW(instancia: Handle, nome: *const u16) -> Handle;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -171,6 +173,7 @@ extern "system" {
 #[link(name = "comctl32")]
 extern "system" {
     fn InitCommonControls();
+    fn FreeConsole() -> i32;
 }
 
 fn largo(texto: &str) -> Vec<u16> {
@@ -363,6 +366,9 @@ fn controle(
 
 pub fn executar() {
     unsafe {
+        // Executável único de console (para a CLI funcionar): ao abrir a
+        // GUI, solta o console para não ficar janela preta atrás.
+        FreeConsole();
         InitCommonControls();
         let instancia = GetModuleHandleW(std::ptr::null());
         let nome_classe = largo("CUE2CHDJanela");
@@ -372,7 +378,9 @@ pub fn executar() {
             extra_classe: 0,
             extra_janela: 0,
             instancia,
-            icone: std::ptr::null_mut(),
+            // Ícone oficial embutido como recurso (RT_GROUP_ICON id 1,
+            // gerado pelo build.rs a partir de icones/cue2chd.ico).
+            icone: LoadIconW(instancia, 1 as *const u16),
             cursor: LoadCursorW(std::ptr::null_mut(), 32512 as *const u16),
             fundo: (5 + 1) as Handle, // COLOR_WINDOW + 1
             menu: std::ptr::null(),
@@ -394,6 +402,9 @@ pub fn executar() {
             std::ptr::null_mut(),
         );
         *JANELA_PRINCIPAL.lock().unwrap() = janela as usize;
+        let icone = LoadIconW(instancia, 1 as *const u16);
+        SendMessageW(janela, WM_SETICON, 1, icone as isize); // ICON_BIG
+        SendMessageW(janela, WM_SETICON, 0, icone as isize); // ICON_SMALL
         DragAcceptFiles(janela, 1);
 
         controle(janela, instancia, "STATIC", "Arquivo .cue (arraste para cá ou selecione):", 0, 16, 14, 420, 20, 0);

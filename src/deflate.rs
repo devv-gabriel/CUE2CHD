@@ -225,38 +225,43 @@ fn comprimentos_huffman(frequencias: &[u32], limite: u8) -> Vec<u8> {
         });
     }
     profundidade(&nos[0], 0, &mut comprimentos);
-    // Limita o comprimento redistribuindo (método do zlib).
-    loop {
-        let mut estouro = 0i64;
-        for c in comprimentos.iter_mut() {
-            if *c > limite {
-                *c = limite;
-                estouro += 1;
-            }
+    if comprimentos.iter().all(|&c| c <= limite) {
+        return comprimentos;
+    }
+    // Árvore mais funda que o limite (frequências muito tortas, comum em
+    // áudio e em dados reais de jogo): comprimentos limitados exatos pelo
+    // algoritmo package-merge. Cortar e redistribuir na mão gera código
+    // incompleto ou sobrescrito (Kraft != 1), que o zlib/chdman rejeita
+    // ("invalid code lengths set") e a nossa própria verificação acusa
+    // como "código de Huffman inválido".
+    let mut ordenados = usados.clone();
+    ordenados.sort_by_key(|&s| (frequencias[s], s));
+    // Item: (peso, símbolos contidos, com repetição entre pacotes).
+    let folhas: Vec<(u64, Vec<usize>)> = ordenados
+        .iter()
+        .map(|&s| (frequencias[s] as u64, vec![s]))
+        .collect();
+    let mut atual = folhas.clone();
+    for _ in 1..limite {
+        let mut pacotes: Vec<(u64, Vec<usize>)> = Vec::with_capacity(atual.len() / 2);
+        let mut i = 0;
+        while i + 1 < atual.len() {
+            let mut simbolos = atual[i].1.clone();
+            simbolos.extend_from_slice(&atual[i + 1].1);
+            pacotes.push((atual[i].0 + atual[i + 1].0, simbolos));
+            i += 2;
         }
-        if estouro == 0 {
-            break;
-        }
-        while estouro > 0 {
-            // Acha o maior comprimento abaixo do limite e o aumenta.
-            let mut alvo: Option<usize> = None;
-            for i in 0..n {
-                if comprimentos[i] > 0 && comprimentos[i] < limite {
-                    if alvo.is_none() || comprimentos[i] > comprimentos[alvo.unwrap()] {
-                        alvo = Some(i);
-                    }
-                }
-            }
-            match alvo {
-                Some(i) => {
-                    comprimentos[i] += 1;
-                    estouro -= 2;
-                }
-                None => break,
-            }
+        atual = pacotes;
+        atual.extend(folhas.iter().cloned());
+        atual.sort_by_key(|item| item.0);
+    }
+    let mut limitados = vec![0u8; n];
+    for (_, simbolos) in atual.iter().take(2 * usados.len() - 2) {
+        for &s in simbolos {
+            limitados[s] += 1;
         }
     }
-    comprimentos
+    limitados
 }
 
 fn simbolo_comprimento(comprimento: u16) -> (usize, u32, u32) {
@@ -529,12 +534,27 @@ struct Decodificador {
 }
 
 impl Decodificador {
-    fn novo(comprimentos: &[u8]) -> Self {
-        Decodificador {
+    fn novo(comprimentos: &[u8]) -> Result<Self, String> {
+        let maximo = *comprimentos.iter().max().unwrap_or(&0);
+        // Comprimentos sobrescritos (Kraft > 1) nunca são válidos: os
+        // códigos canônicos colidiriam e a decodificação sairia errada
+        // em silêncio. Código incompleto de um símbolo só (distância
+        // única de 1 bit) é válido e continua aceito.
+        if maximo > 0 {
+            let soma: u64 = comprimentos
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| 1u64 << (maximo - c))
+                .sum();
+            if soma > (1u64 << maximo) {
+                return Err("comprimentos de Huffman sobrescritos no DEFLATE".to_string());
+            }
+        }
+        Ok(Decodificador {
             comprimentos: comprimentos.to_vec(),
             codigos: codigos_canonicos(comprimentos),
-            maximo: *comprimentos.iter().max().unwrap_or(&0),
-        }
+            maximo,
+        })
     }
     fn decodificar(&self, leitor: &mut LeitorBits) -> Result<usize, String> {
         let mut codigo: u32 = 0;
@@ -587,7 +607,7 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                     for &indice in ORDEM_COMPRIMENTOS[..hclen].iter() {
                         comp_cl[indice] = leitor.ler(3)? as u8;
                     }
-                    let dec_cl = Decodificador::novo(&comp_cl);
+                    let dec_cl = Decodificador::novo(&comp_cl)?;
                     let mut sequencia: Vec<u8> = Vec::with_capacity(hlit + hdist);
                     while sequencia.len() < hlit + hdist {
                         let simbolo = dec_cl.decodificar(&mut leitor)?;
@@ -622,8 +642,8 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                     dist.resize(32, 0);
                     (lit, dist)
                 };
-                let dec_lit = Decodificador::novo(&comp_lit);
-                let dec_dist = Decodificador::novo(&comp_dist);
+                let dec_lit = Decodificador::novo(&comp_lit)?;
+                let dec_dist = Decodificador::novo(&comp_dist)?;
                 loop {
                     let simbolo = dec_lit.decodificar(&mut leitor)?;
                     match simbolo {
@@ -699,5 +719,108 @@ mod testes {
         ida_e_volta(texto.as_bytes());
         let comprimido = comprimir(texto.as_bytes());
         assert!(comprimido.len() < texto.len() / 5);
+    }
+
+    fn kraft_completo(comprimentos: &[u8]) -> bool {
+        let maximo = *comprimentos.iter().max().unwrap_or(&0);
+        if maximo == 0 {
+            return false;
+        }
+        let soma: u64 = comprimentos
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| 1u64 << (maximo - c))
+            .sum();
+        soma == (1u64 << maximo)
+    }
+
+    /// Regressão do erro relatado em 26/12/2026 ("código de Huffman
+    /// inválido" convertendo jogo de Saturn para CHD): frequências muito
+    /// tortas faziam a árvore passar do limite e a redistribuição antiga
+    /// gerava código incompleto/sobrescrito. Os comprimentos limitados
+    /// têm de ser completos (Kraft = 1) e dentro do limite, sempre.
+    #[test]
+    fn comprimentos_limitados_sempre_completos() {
+        let mut estado: u32 = 987_654_321;
+        let mut aleatorio = move || {
+            estado = estado.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            estado >> 8
+        };
+        for rodada in 0..3000 {
+            let (alfabeto, limite) = match rodada % 3 {
+                0 => (19usize, 7u8),
+                1 => (32, 15),
+                _ => (288, 15),
+            };
+            let mut frequencias = vec![0u32; alfabeto];
+            match rodada % 4 {
+                0 => {
+                    for f in frequencias.iter_mut() {
+                        *f = [0, 0, 1, 2, 3, 5, 10, 100, 1000, 100_000]
+                            [(aleatorio() % 10) as usize];
+                    }
+                }
+                1 => {
+                    for (i, f) in frequencias.iter_mut().enumerate() {
+                        *f = (1_000_000 / (i as u32 + 1).pow(2)).max(1);
+                        if aleatorio() % 5 == 0 {
+                            *f = 0;
+                        }
+                    }
+                }
+                2 => {
+                    let (mut a, mut b) = (1u32, 1u32);
+                    for f in frequencias.iter_mut().take(28) {
+                        *f = a;
+                        let proximo = a.saturating_add(b);
+                        a = b;
+                        b = proximo;
+                    }
+                }
+                _ => {
+                    for f in frequencias.iter_mut() {
+                        *f = aleatorio() % 100;
+                    }
+                }
+            }
+            if frequencias.iter().filter(|&&f| f > 0).count() < 2 {
+                continue;
+            }
+            let comprimentos = comprimentos_huffman(&frequencias, limite);
+            assert!(
+                comprimentos.iter().all(|&c| c <= limite),
+                "rodada {rodada}: comprimento acima do limite"
+            );
+            assert!(
+                kraft_completo(&comprimentos),
+                "rodada {rodada}: código incompleto ou sobrescrito"
+            );
+            for (f, c) in frequencias.iter().zip(&comprimentos) {
+                assert_eq!(*f > 0, *c > 0, "rodada {rodada}: símbolo sem código");
+            }
+        }
+    }
+
+    /// Áudio senoidal de 4096 bytes era o caso mínimo que o zlib
+    /// rejeitava ("invalid code lengths set") antes da correção.
+    #[test]
+    fn audio_e_dados_tortos() {
+        let mut audio: Vec<u8> = Vec::new();
+        for i in 0..2048 {
+            let amostra = (8000.0 * ((i as f64) / 13.7).sin()) as i16;
+            audio.extend_from_slice(&amostra.to_le_bytes());
+        }
+        ida_e_volta(&audio);
+        // Hunk de CD cheio: setores com padrão + áudio torto.
+        let mut hunk: Vec<u8> = Vec::new();
+        for setor in 0..8 {
+            hunk.extend_from_slice(&[0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0]);
+            hunk.extend_from_slice(&[setor as u8, 0, 2, 1]);
+            for i in 0..2336 {
+                let amostra = (12000.0 * ((i + setor * 100) as f64 / 7.3).sin()) as i16;
+                hunk.push((amostra >> 8) as u8);
+            }
+        }
+        ida_e_volta(&hunk);
     }
 }

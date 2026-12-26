@@ -619,14 +619,16 @@ fn decodificar_mapa(
         Err("tipo inválido no mapa CHD".to_string())
     };
 
-    // Passagem 1: tipos, com repetições.
+    // Passagem 1: tipos, com repetições. O tipo anterior começa em 0
+    // (codec 0): o chdman abre o mapa com repetição longa do tipo 0
+    // quando os primeiros hunks usam o codec principal.
     let mut tipos: Vec<u8> = Vec::with_capacity(total_hunks as usize);
+    let mut anterior: u8 = 0;
     while (tipos.len() as u64) < total_hunks {
         let tipo = ler_tipo(&mut leitor)?;
         match tipo {
             7 => {
                 let repeticoes = 2 + ler_tipo(&mut leitor)? as usize;
-                let anterior = *tipos.last().ok_or("repetição no mapa sem anterior")?;
                 for _ in 0..=repeticoes {
                     tipos.push(anterior);
                 }
@@ -635,12 +637,14 @@ fn decodificar_mapa(
                 let alto = ler_tipo(&mut leitor)? as usize;
                 let baixo = ler_tipo(&mut leitor)? as usize;
                 let repeticoes = 18 + (alto << 4) + baixo;
-                let anterior = *tipos.last().ok_or("repetição no mapa sem anterior")?;
                 for _ in 0..=repeticoes {
                     tipos.push(anterior);
                 }
             }
-            _ => tipos.push(tipo),
+            _ => {
+                tipos.push(tipo);
+                anterior = tipo;
+            }
         }
     }
     tipos.truncate(total_hunks as usize);

@@ -1,6 +1,6 @@
 [package]
 name = "cue2chd"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Conversor de imagens CUE/BIN para CHD v5 e ISO 9660, em Rust puro, sem dependências externas"
 license = "GPL-3.0-only"
@@ -18,9 +18,8 @@ path = "src/lib.rs"
 name = "cue2chd"
 path = "src/main.rs"
 
-[[bin]]
-name = "cue2chd-gui"
-path = "src/gui.rs"
+# Executável único por plataforma: o binário cue2chd contém GUI + CLI.
+# Sem argumentos abre a GUI (Windows/Linux/macOS); com argumentos, é a CLI.
 
 [profile.release]
 opt-level = 3
