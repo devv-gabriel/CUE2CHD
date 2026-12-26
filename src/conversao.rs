@@ -57,6 +57,22 @@ pub fn converter(
             trilha.quadros
         ));
     }
+    // A saída é derivada do nome do CUE: um CUE chamado "jogo.chd"
+    // (ou "jogo.iso") faria a conversão gravar por cima da própria
+    // folha. Os escritores já recusam gravar sobre o BIN; aqui a
+    // recusa é sobre o CUE.
+    for extensao in ["chd", "iso"] {
+        let saida = cue.with_extension(extensao);
+        let quer = (extensao == "chd" && formato.inclui_chd())
+            || (extensao == "iso" && formato.inclui_iso());
+        if quer && disco::mesmo_arquivo(&saida, cue) {
+            return Err(format!(
+                "a saída '{}' seria o próprio arquivo CUE de entrada: renomeie a folha para .cue",
+                saida.display()
+            ));
+        }
+    }
+    let mut chd_pronto = false;
     if formato.inclui_chd() {
         let saida = cue.with_extension("chd");
         let relatorio = chd::escrever_chd(
@@ -78,15 +94,26 @@ pub fn converter(
         let verificacao = chd::verificar(&saida, progresso)?;
         registrar(format!("verificação: {}", verificacao.observacao));
         if !verificacao.hashes_conferem {
-            return Err("o CHD gravado não passou na verificação".into());
+            return Err(format!(
+                "o CHD gravado em '{}' não passou na verificação: {}",
+                saida.display(),
+                verificacao.observacao
+            ));
         }
+        chd_pronto = true;
     }
     if formato.inclui_iso() {
         if disco.tem_audio() {
             registrar(AVISO_AUDIO_ISO.to_string());
         }
         let saida = cue.with_extension("iso");
-        let relatorio = iso::escrever_iso(&disco, &saida, progresso)?;
+        let relatorio = iso::escrever_iso(&disco, &saida, progresso).map_err(|erro| {
+            if chd_pronto {
+                format!("o CHD foi gravado e verificado, mas o ISO falhou: {erro}")
+            } else {
+                erro
+            }
+        })?;
         for aviso in relatorio.avisos {
             registrar(format!("aviso: {aviso}"));
         }

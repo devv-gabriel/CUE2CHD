@@ -17,10 +17,12 @@
 use crate::conversao::{self, Formato};
 use crate::plataforma;
 use crate::{NOME, VERSAO};
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 type Handle = *mut core::ffi::c_void;
 type Resultado = isize;
@@ -40,6 +42,8 @@ const BS_AUTORADIOBUTTON: u32 = 0x0009;
 const BS_AUTOCHECKBOX: u32 = 0x0003;
 const BS_GROUPBOX: u32 = 0x0007;
 const WM_DESTROY: u32 = 0x0002;
+const WM_CLOSE: u32 = 0x0010;
+const EM_LIMITTEXT: u32 = 0x00c5;
 const WM_SETICON: u32 = 0x0080;
 const WM_COMMAND: u32 = 0x0111;
 const WM_DROPFILES: u32 = 0x0233;
@@ -62,8 +66,21 @@ const ID_SOBRE: usize = 108;
 const ID_PROGRESSO: usize = 109;
 const ID_REGISTRO: usize = 110;
 
-static FILA_MENSAGENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FILA_MENSAGENS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static JANELA_PRINCIPAL: Mutex<usize> = Mutex::new(0);
+/// Verdadeiro enquanto a thread de conversão roda: impede fechar a
+/// janela (o processo terminaria no meio da escrita do CHD/ISO) e
+/// iniciar uma segunda conversão.
+static EM_CONVERSAO: AtomicBool = AtomicBool::new(false);
+
+/// Trava um mutex sem entrar em pânico se ele estiver envenenado (um
+/// pânico anterior segurando a trava não pode derrubar a GUI inteira,
+/// ainda mais dentro do procedimento de janela chamado pelo sistema).
+fn travar<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|envenenado| envenenado.into_inner())
+}
 
 #[repr(C)]
 struct WndClassW {
@@ -88,6 +105,10 @@ struct Msg {
     tempo: u32,
     ponto_x: i32,
     ponto_y: i32,
+    // `lPrivate` do MSG real (desde o Windows Vista): sem este campo a
+    // estrutura ficava 8 bytes menor que a do sistema e o
+    // GetMessageW escrevia além do fim da variável na pilha.
+    privado: u32,
 }
 
 #[repr(C)]
@@ -116,6 +137,21 @@ struct OpenFileNameW {
     reservado2: u32,
     flags_ex: u32,
 }
+
+// Tamanhos das estruturas conferidos em tempo de compilação contra os
+// do Win32 (64 e 32 bits): divergência aqui é corrupção de memória.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Msg>() == 48);
+    assert!(std::mem::size_of::<WndClassW>() == 72);
+    assert!(std::mem::size_of::<OpenFileNameW>() == 152);
+};
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(std::mem::size_of::<Msg>() == 32);
+    assert!(std::mem::size_of::<WndClassW>() == 40);
+    assert!(std::mem::size_of::<OpenFileNameW>() == 88);
+};
 
 #[link(name = "user32")]
 extern "system" {
@@ -155,6 +191,10 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(nome: *const u16) -> Handle;
+    fn GetLastError() -> u32;
+    // FreeConsole é do kernel32 (não do comctl32): declarar na DLL
+    // errada faz o carregador recusar o executável ao abrir.
+    fn FreeConsole() -> i32;
 }
 #[link(name = "comdlg32")]
 extern "system" {
@@ -173,7 +213,6 @@ extern "system" {
 #[link(name = "comctl32")]
 extern "system" {
     fn InitCommonControls();
-    fn FreeConsole() -> i32;
 }
 
 fn largo(texto: &str) -> Vec<u16> {
@@ -184,111 +223,241 @@ fn largo(texto: &str) -> Vec<u16> {
 }
 
 fn registrar(linha: String) {
-    FILA_MENSAGENS.lock().unwrap().push(linha);
-    let janela = *JANELA_PRINCIPAL.lock().unwrap();
+    {
+        let mut fila = travar(&FILA_MENSAGENS);
+        fila.push_back(linha);
+        // Teto para a fila não crescer sem limite se a interface ficar
+        // bloqueada (ex.: caixa de diálogo aberta) durante a conversão.
+        while fila.len() > 10_000 {
+            fila.pop_front();
+        }
+    }
+    let janela = *travar(&JANELA_PRINCIPAL);
     if janela != 0 {
         unsafe { PostMessageW(janela as Handle, WM_APP + 2, 0, 0) };
     }
 }
 
-fn texto_do_campo(janela: Handle, id: usize) -> String {
+/// Conteúdo do campo em UTF-16 exato, como o Windows guarda. Manter as
+/// unidades originais preserva caminhos com surrogates solitários
+/// (nomes válidos no NTFS) que uma conversão para `String` destruiria.
+fn largo_do_campo(janela: Handle, id: usize) -> Vec<u16> {
     unsafe {
         let campo = GetDlgItem(janela, id as i32);
+        if campo.is_null() {
+            return Vec::new();
+        }
         let tamanho = GetWindowTextLengthW(campo);
         if tamanho <= 0 {
-            return String::new();
+            return Vec::new();
         }
         let mut buffer = vec![0u16; tamanho as usize + 1];
-        GetWindowTextW(campo, buffer.as_mut_ptr(), tamanho + 1);
-        String::from_utf16_lossy(&buffer[..tamanho as usize])
+        // Usa o retorno (caracteres realmente copiados, sem o NUL): o
+        // texto pode ter mudado entre medir e copiar.
+        let copiados = GetWindowTextW(campo, buffer.as_mut_ptr(), tamanho + 1);
+        buffer.truncate(copiados.clamp(0, tamanho) as usize);
+        buffer
+    }
+}
+
+fn texto_do_campo(janela: Handle, id: usize) -> String {
+    String::from_utf16_lossy(&largo_do_campo(janela, id))
+}
+
+/// Caminho do campo, com espaços das bordas removidos (digitação
+/// manual), sem perder nenhuma unidade UTF-16 do meio.
+fn caminho_do_campo(janela: Handle, id: usize) -> OsString {
+    let largo = largo_do_campo(janela, id);
+    let eh_espaco = |c: &u16| matches!(c, 0x20 | 0x09 | 0x0d | 0x0a);
+    let inicio = largo
+        .iter()
+        .position(|c| !eh_espaco(c))
+        .unwrap_or(largo.len());
+    let fim = largo
+        .iter()
+        .rposition(|c| !eh_espaco(c))
+        .map(|i| i + 1)
+        .unwrap_or(inicio);
+    OsString::from_wide(&largo[inicio..fim])
+}
+
+/// Escreve UTF-16 exato no campo do .cue (arrastar-e-soltar e diálogo
+/// de seleção não passam por `String`, para não corromper o caminho).
+fn definir_campo_cue(janela: Handle, caminho: &[u16]) {
+    let fim = caminho
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(caminho.len());
+    let mut com_nul: Vec<u16> = caminho[..fim].to_vec();
+    com_nul.push(0);
+    unsafe {
+        let campo = GetDlgItem(janela, ID_CAMPO_CUE as i32);
+        if !campo.is_null() {
+            SetWindowTextW(campo, com_nul.as_ptr());
+        }
     }
 }
 
 fn marcado(janela: Handle, id: usize) -> bool {
-    unsafe { SendMessageW(GetDlgItem(janela, id as i32), BM_GETCHECK, 0, 0) == 1 }
+    unsafe {
+        let controle = GetDlgItem(janela, id as i32);
+        !controle.is_null() && SendMessageW(controle, BM_GETCHECK, 0, 0) == 1
+    }
 }
 
-fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) {
-    std::thread::spawn(move || {
-        let janela = *JANELA_PRINCIPAL.lock().unwrap() as Handle;
-        let mut progresso = |feito: u64, total: u64| {
-            let porcento = if total == 0 { 100 } else { feito * 100 / total };
-            unsafe { PostMessageW(janela, WM_APP + 1, porcento as usize, 0) };
-        };
-        let mut registrar_linha = |linha: String| registrar(linha);
-        if let Err(erro) = conversao::converter(
-            &cue,
-            formato,
-            sem_compressao,
-            &mut registrar_linha,
-            &mut progresso,
-        ) {
-            registrar(format!("ERRO: {erro}"));
-        }
-        unsafe { PostMessageW(janela, WM_APP + 3, 0, 0) };
-    });
+/// Inicia a thread de conversão. Quem chama já marcou `EM_CONVERSAO`;
+/// devolve `false` (e desmarca) se a thread não pôde ser criada. A
+/// thread só fala com a interface por `PostMessageW` + fila protegida,
+/// nunca chamando a API da janela diretamente.
+fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) -> bool {
+    let janela = *travar(&JANELA_PRINCIPAL);
+    let resultado = std::thread::Builder::new()
+        .name("conversao".to_string())
+        .spawn(move || {
+            let avisar = |mensagem: u32, w: usize| {
+                if janela != 0 {
+                    unsafe { PostMessageW(janela as Handle, mensagem, w, 0) };
+                }
+            };
+            let mut progresso = |feito: u64, total: u64| {
+                // u128: feito * 100 não estoura, e o teto é 100%.
+                let porcento = if total == 0 {
+                    100
+                } else {
+                    ((feito as u128 * 100) / total as u128).min(100)
+                };
+                avisar(WM_APP + 1, porcento as usize);
+            };
+            let mut registrar_linha = |linha: String| registrar(linha);
+            // Um pânico na conversão não pode deixar o botão Converter
+            // desligado para sempre nem a janela impossível de fechar.
+            let desfecho = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                conversao::converter(
+                    &cue,
+                    formato,
+                    sem_compressao,
+                    &mut registrar_linha,
+                    &mut progresso,
+                )
+            }));
+            match desfecho {
+                Ok(Ok(())) => {}
+                Ok(Err(erro)) => registrar(format!("ERRO: {erro}")),
+                Err(_) => {
+                    registrar("ERRO: falha interna inesperada durante a conversão.".to_string())
+                }
+            }
+            EM_CONVERSAO.store(false, Ordering::SeqCst);
+            avisar(WM_APP + 3, 0);
+        });
+    if resultado.is_err() {
+        EM_CONVERSAO.store(false, Ordering::SeqCst);
+        false
+    } else {
+        true
+    }
 }
 
 extern "system" fn procedimento(janela: Handle, mensagem: u32, w: usize, l: isize) -> Resultado {
+    // Pânico não pode atravessar a fronteira para o código do sistema
+    // que chamou este procedimento (isso abortaria o processo).
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        procedimento_interno(janela, mensagem, w, l)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn procedimento_interno(janela: Handle, mensagem: u32, w: usize, l: isize) -> Resultado {
     unsafe {
         match mensagem {
+            WM_CLOSE => {
+                if EM_CONVERSAO.load(Ordering::SeqCst) {
+                    let texto = largo(
+                        "Uma conversão está em andamento. Aguarde ela terminar \
+                         antes de fechar, para não deixar o arquivo incompleto.",
+                    );
+                    let titulo = largo(NOME);
+                    MessageBoxW(janela, texto.as_ptr(), titulo.as_ptr(), 0x30);
+                    0
+                } else {
+                    DefWindowProcW(janela, mensagem, w, l)
+                }
+            }
             WM_DESTROY => {
+                *travar(&JANELA_PRINCIPAL) = 0;
                 PostQuitMessage(0);
                 0
             }
             WM_DROPFILES => {
                 let soltar = w as Handle;
-                let mut buffer = vec![0u16; 1024];
-                let quantidade = DragQueryFileW(soltar, 0, buffer.as_mut_ptr(), 1024);
-                if quantidade > 0 {
-                    buffer.truncate(quantidade as usize);
-                    let caminho = String::from_utf16_lossy(&buffer);
-                    let campo = GetDlgItem(janela, ID_CAMPO_CUE as i32);
-                    SetWindowTextW(campo, largo(&caminho).as_ptr());
+                if !soltar.is_null() {
+                    // Primeiro pergunta o tamanho: caminho longo (acima
+                    // de 1024 caracteres) não pode ser truncado em
+                    // silêncio, virando outro arquivo.
+                    let necessario = DragQueryFileW(soltar, 0, std::ptr::null_mut(), 0);
+                    if necessario > 0 && necessario <= 1_048_576 {
+                        let mut buffer = vec![0u16; necessario as usize + 1];
+                        let quantidade =
+                            DragQueryFileW(soltar, 0, buffer.as_mut_ptr(), buffer.len() as u32);
+                        buffer.truncate((quantidade as usize).min(necessario as usize));
+                        if !buffer.is_empty() {
+                            definir_campo_cue(janela, &buffer);
+                        }
+                    }
+                    DragFinish(soltar);
                 }
-                DragFinish(soltar);
                 0
             }
             WM_COMMAND => {
+                // Só clique de botão (notificação 0 na palavra alta);
+                // outras notificações com o mesmo id não disparam ação.
+                if w >> 16 != 0 {
+                    return 0;
+                }
                 let id = w & 0xffff;
                 match id {
                     ID_SELECIONAR => {
-                        let mut arquivo = vec![0u16; 1024];
-                        let filtro = largo("Folha CUE (*.cue)\0*.cue\0Todos os arquivos (*.*)\0*.*\0");
+                        // Buffer para caminho longo (o limite clássico
+                        // de 1024 fazia o diálogo falhar em pastas
+                        // profundas).
+                        let mut arquivo = vec![0u16; 32_768];
+                        let filtro =
+                            largo("Folha CUE (*.cue)\0*.cue\0Todos os arquivos (*.*)\0*.*\0");
                         let titulo = largo("Selecionar a folha CUE");
                         let mut estrutura: OpenFileNameW = std::mem::zeroed();
                         estrutura.tamanho = std::mem::size_of::<OpenFileNameW>() as u32;
                         estrutura.dono = janela;
                         estrutura.filtro = filtro.as_ptr();
                         estrutura.arquivo = arquivo.as_mut_ptr();
-                        estrutura.max_arquivo = 1024;
+                        estrutura.max_arquivo = arquivo.len() as u32;
                         estrutura.titulo = titulo.as_ptr();
-                        estrutura.flags = 0x00001000 | 0x00000800; // arquivo precisa existir
+                        // FILEMUSTEXIST | PATHMUSTEXIST | NOCHANGEDIR
+                        // (não mudar a pasta atual do processo) | EXPLORER
+                        estrutura.flags = 0x00001000 | 0x00000800 | 0x00000008 | 0x00080000;
                         if GetOpenFileNameW(&mut estrutura) != 0 {
-                            let fim = arquivo.iter().position(|&c| c == 0).unwrap_or(0);
-                            let caminho = String::from_utf16_lossy(&arquivo[..fim]);
-                            let campo = GetDlgItem(janela, ID_CAMPO_CUE as i32);
-                            SetWindowTextW(campo, largo(&caminho).as_ptr());
+                            let fim = arquivo
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(arquivo.len());
+                            definir_campo_cue(janela, &arquivo[..fim]);
                         }
                     }
                     ID_SOBRE => {
-                        let texto = plataforma::texto_sobre();
-                        MessageBoxW(
-                            janela,
-                            largo(&texto).as_ptr(),
-                            largo(&format!("Sobre o {NOME}")).as_ptr(),
-                            0x40,
-                        );
+                        let texto = largo(&plataforma::texto_sobre());
+                        let titulo = largo(&format!("Sobre o {NOME}"));
+                        MessageBoxW(janela, texto.as_ptr(), titulo.as_ptr(), 0x40);
                     }
                     ID_CONVERTER => {
-                        let caminho = texto_do_campo(janela, ID_CAMPO_CUE);
-                        if caminho.trim().is_empty() {
-                            MessageBoxW(
-                                janela,
-                                largo("Selecione ou arraste um arquivo .cue primeiro.").as_ptr(),
-                                largo(NOME).as_ptr(),
-                                0x30,
-                            );
+                        let caminho = caminho_do_campo(janela, ID_CAMPO_CUE);
+                        if caminho.is_empty() {
+                            let texto = largo("Selecione ou arraste um arquivo .cue primeiro.");
+                            let titulo = largo(NOME);
+                            MessageBoxW(janela, texto.as_ptr(), titulo.as_ptr(), 0x30);
+                            return 0;
+                        }
+                        // Uma conversão por vez, mesmo se um clique
+                        // enfileirado chegar com o botão já desligado.
+                        if EM_CONVERSAO.swap(true, Ordering::SeqCst) {
                             return 0;
                         }
                         let formato = if marcado(janela, ID_RADIO_ISO) {
@@ -298,32 +467,70 @@ extern "system" fn procedimento(janela: Handle, mensagem: u32, w: usize, l: isiz
                         } else {
                             Formato::Chd
                         };
-                        EnableWindow(GetDlgItem(janela, ID_CONVERTER as i32), 0);
-                        SendMessageW(GetDlgItem(janela, ID_PROGRESSO as i32), PBM_SETPOS, 0, 0);
-                        converter_em_segundo_plano(
-                            PathBuf::from(caminho.trim()),
+                        let botao = GetDlgItem(janela, ID_CONVERTER as i32);
+                        if !botao.is_null() {
+                            EnableWindow(botao, 0);
+                        }
+                        let progresso = GetDlgItem(janela, ID_PROGRESSO as i32);
+                        if !progresso.is_null() {
+                            SendMessageW(progresso, PBM_SETPOS, 0, 0);
+                        }
+                        let iniciou = converter_em_segundo_plano(
+                            PathBuf::from(caminho),
                             formato,
                             marcado(janela, ID_SEM_COMPRESSAO),
                         );
+                        if !iniciou {
+                            if !botao.is_null() {
+                                EnableWindow(botao, 1);
+                            }
+                            let texto = largo(
+                                "Não foi possível iniciar a conversão \
+                                 (falha ao criar a thread de trabalho).",
+                            );
+                            let titulo = largo(NOME);
+                            MessageBoxW(janela, texto.as_ptr(), titulo.as_ptr(), 0x10);
+                        }
                     }
                     _ => {}
                 }
                 0
             }
             m if m == WM_APP + 1 => {
-                SendMessageW(GetDlgItem(janela, ID_PROGRESSO as i32), PBM_SETPOS, w, 0);
+                let progresso = GetDlgItem(janela, ID_PROGRESSO as i32);
+                if !progresso.is_null() {
+                    SendMessageW(progresso, PBM_SETPOS, w.min(100), 0);
+                }
                 0
             }
             m if m == WM_APP + 2 => {
-                let linhas: Vec<String> = FILA_MENSAGENS.lock().unwrap().drain(..).collect();
-                let registro = GetDlgItem(janela, ID_REGISTRO as i32);
-                let atual = texto_do_campo(janela, ID_REGISTRO);
-                let novo = format!("{}{}\r\n", atual, linhas.join("\r\n"));
-                SetWindowTextW(registro, largo(&novo).as_ptr());
+                let linhas: Vec<String> = travar(&FILA_MENSAGENS).drain(..).collect();
+                if !linhas.is_empty() {
+                    let registro = GetDlgItem(janela, ID_REGISTRO as i32);
+                    if !registro.is_null() {
+                        let atual = texto_do_campo(janela, ID_REGISTRO);
+                        let mut novo = format!("{}{}\r\n", atual, linhas.join("\r\n"));
+                        // Mantém só o fim do registro: sem teto, cada
+                        // linha nova recopiaria o texto inteiro e a
+                        // memória cresceria com a conversão.
+                        const TETO: usize = 60_000;
+                        if novo.len() > TETO {
+                            let mut corte = novo.len() - TETO;
+                            while !novo.is_char_boundary(corte) {
+                                corte += 1;
+                            }
+                            novo.drain(..corte);
+                        }
+                        SetWindowTextW(registro, largo(&novo).as_ptr());
+                    }
+                }
                 0
             }
             m if m == WM_APP + 3 => {
-                EnableWindow(GetDlgItem(janela, ID_CONVERTER as i32), 1);
+                let botao = GetDlgItem(janela, ID_CONVERTER as i32);
+                if !botao.is_null() {
+                    EnableWindow(botao, 1);
+                }
                 0
             }
             _ => DefWindowProcW(janela, mensagem, w, l),
@@ -344,10 +551,12 @@ fn controle(
     id: usize,
 ) -> Handle {
     unsafe {
+        let classe_larga = largo(classe);
+        let texto_largo = largo(texto);
         let janela = CreateWindowExW(
             0,
-            largo(classe).as_ptr(),
-            largo(texto).as_ptr(),
+            classe_larga.as_ptr(),
+            texto_largo.as_ptr(),
             WS_CHILD | WS_VISIBLE | estilo,
             x,
             y,
@@ -358,8 +567,10 @@ fn controle(
             instancia,
             std::ptr::null_mut(),
         );
-        // Fonte padrão da interface (DEFAULT_GUI_FONT = 17).
-        SendMessageW(janela, WM_SETFONT, GetStockObject(17) as usize, 1);
+        if !janela.is_null() {
+            // Fonte padrão da interface (DEFAULT_GUI_FONT = 17).
+            SendMessageW(janela, WM_SETFONT, GetStockObject(17) as usize, 1);
+        }
         janela
     }
 }
@@ -386,11 +597,19 @@ pub fn executar() {
             menu: std::ptr::null(),
             nome_classe: nome_classe.as_ptr(),
         };
-        RegisterClassW(&classe);
+        // 1410 = ERROR_CLASS_ALREADY_EXISTS: reaproveitar é inofensivo;
+        // qualquer outra falha de registro impede criar a janela.
+        if RegisterClassW(&classe) == 0 && GetLastError() != 1410 {
+            let texto = largo("Não foi possível registrar a janela do CUE2CHD.");
+            let titulo = largo(NOME);
+            MessageBoxW(std::ptr::null_mut(), texto.as_ptr(), titulo.as_ptr(), 0x10);
+            return;
+        }
+        let titulo = largo(&format!("{NOME} {VERSAO} — CUE/BIN para CHD e ISO"));
         let janela = CreateWindowExW(
             0,
             nome_classe.as_ptr(),
-            largo(&format!("{NOME} {VERSAO} — CUE/BIN para CHD e ISO")).as_ptr(),
+            titulo.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -401,34 +620,204 @@ pub fn executar() {
             instancia,
             std::ptr::null_mut(),
         );
-        *JANELA_PRINCIPAL.lock().unwrap() = janela as usize;
-        let icone = LoadIconW(instancia, 1 as *const u16);
-        SendMessageW(janela, WM_SETICON, 1, icone as isize); // ICON_BIG
-        SendMessageW(janela, WM_SETICON, 0, icone as isize); // ICON_SMALL
+        if janela.is_null() {
+            // Sem janela não há o que mostrar: avisa e sai, em vez de
+            // criar controles órfãos e entrar num laço de mensagens
+            // que nunca recebe o fechar.
+            let texto = largo("Não foi possível criar a janela do CUE2CHD.");
+            let titulo = largo(NOME);
+            MessageBoxW(std::ptr::null_mut(), texto.as_ptr(), titulo.as_ptr(), 0x10);
+            return;
+        }
+        *travar(&JANELA_PRINCIPAL) = janela as usize;
+        let icone = classe.icone;
+        if !icone.is_null() {
+            SendMessageW(janela, WM_SETICON, 1, icone as isize); // ICON_BIG
+            SendMessageW(janela, WM_SETICON, 0, icone as isize); // ICON_SMALL
+        }
         DragAcceptFiles(janela, 1);
 
-        controle(janela, instancia, "STATIC", "Arquivo .cue (arraste para cá ou selecione):", 0, 16, 14, 420, 20, 0);
-        controle(janela, instancia, "EDIT", "", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 16, 38, 480, 26, ID_CAMPO_CUE);
-        controle(janela, instancia, "BUTTON", "Selecionar...", WS_TABSTOP | BS_PUSHBUTTON, 506, 38, 110, 26, ID_SELECIONAR);
+        controle(
+            janela,
+            instancia,
+            "STATIC",
+            "Arquivo .cue (arraste para cá ou selecione):",
+            0,
+            16,
+            14,
+            420,
+            20,
+            0,
+        );
+        let campo_cue = controle(
+            janela,
+            instancia,
+            "EDIT",
+            "",
+            WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+            16,
+            38,
+            480,
+            26,
+            ID_CAMPO_CUE,
+        );
+        if !campo_cue.is_null() {
+            // Sem o limite clássico de 32 mil caracteres: caminho
+            // longo colado/arrastado não é cortado no meio.
+            SendMessageW(campo_cue, EM_LIMITTEXT, 0, 0);
+        }
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Selecionar...",
+            WS_TABSTOP | BS_PUSHBUTTON,
+            506,
+            38,
+            110,
+            26,
+            ID_SELECIONAR,
+        );
 
-        controle(janela, instancia, "BUTTON", "Formato de saída", BS_GROUPBOX, 16, 76, 600, 64, 0);
-        let radio_chd = controle(janela, instancia, "BUTTON", "CHD (disco completo, com áudio)", WS_TABSTOP | BS_AUTORADIOBUTTON, 28, 98, 260, 22, ID_RADIO_CHD);
-        controle(janela, instancia, "BUTTON", "ISO (só dados, qualquer emulador)", WS_TABSTOP | BS_AUTORADIOBUTTON, 300, 98, 260, 22, ID_RADIO_ISO);
-        controle(janela, instancia, "BUTTON", "Os dois", WS_TABSTOP | BS_AUTORADIOBUTTON, 28, 118, 90, 22, ID_RADIO_AMBOS);
-        controle(janela, instancia, "BUTTON", "CHD sem compressão", WS_TABSTOP | BS_AUTOCHECKBOX, 300, 118, 200, 22, ID_SEM_COMPRESSAO);
-        SendMessageW(radio_chd, BM_SETCHECK, 1, 0);
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Formato de saída",
+            BS_GROUPBOX,
+            16,
+            76,
+            600,
+            64,
+            0,
+        );
+        let radio_chd = controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "CHD (disco completo, com áudio)",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            28,
+            98,
+            260,
+            22,
+            ID_RADIO_CHD,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "ISO (só dados, qualquer emulador)",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            300,
+            98,
+            260,
+            22,
+            ID_RADIO_ISO,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Os dois",
+            WS_TABSTOP | BS_AUTORADIOBUTTON,
+            28,
+            118,
+            90,
+            22,
+            ID_RADIO_AMBOS,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "CHD sem compressão",
+            WS_TABSTOP | BS_AUTOCHECKBOX,
+            300,
+            118,
+            200,
+            22,
+            ID_SEM_COMPRESSAO,
+        );
+        if !radio_chd.is_null() {
+            SendMessageW(radio_chd, BM_SETCHECK, 1, 0);
+        }
 
-        controle(janela, instancia, "BUTTON", "Converter", WS_TABSTOP | BS_PUSHBUTTON, 16, 152, 140, 34, ID_CONVERTER);
-        controle(janela, instancia, "BUTTON", "Sobre", WS_TABSTOP | BS_PUSHBUTTON, 166, 152, 90, 34, ID_SOBRE);
-        controle(janela, instancia, "msctls_progress32", "", WS_BORDER, 266, 158, 350, 22, ID_PROGRESSO);
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Converter",
+            WS_TABSTOP | BS_PUSHBUTTON,
+            16,
+            152,
+            140,
+            34,
+            ID_CONVERTER,
+        );
+        controle(
+            janela,
+            instancia,
+            "BUTTON",
+            "Sobre",
+            WS_TABSTOP | BS_PUSHBUTTON,
+            166,
+            152,
+            90,
+            34,
+            ID_SOBRE,
+        );
+        controle(
+            janela,
+            instancia,
+            "msctls_progress32",
+            "",
+            WS_BORDER,
+            266,
+            158,
+            350,
+            22,
+            ID_PROGRESSO,
+        );
 
-        controle(janela, instancia, "STATIC", plataforma::TEXTO_ISO, 0, 16, 194, 600, 42, 0);
-        controle(janela, instancia, "EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 16, 242, 600, 226, ID_REGISTRO);
+        controle(
+            janela,
+            instancia,
+            "STATIC",
+            plataforma::TEXTO_ISO,
+            0,
+            16,
+            194,
+            600,
+            42,
+            0,
+        );
+        let registro = controle(
+            janela,
+            instancia,
+            "EDIT",
+            "",
+            WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+            16,
+            242,
+            600,
+            226,
+            ID_REGISTRO,
+        );
+        if !registro.is_null() {
+            SendMessageW(registro, EM_LIMITTEXT, 0, 0);
+        }
 
         ShowWindow(janela, SW_SHOW);
         UpdateWindow(janela);
         let mut msg: Msg = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        loop {
+            // > 0: mensagem; 0: WM_QUIT; < 0: erro — nos dois últimos
+            // casos o laço termina (nunca gira sobre erro repetido).
+            let resultado = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+            if resultado <= 0 {
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

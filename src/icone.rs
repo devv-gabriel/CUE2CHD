@@ -23,6 +23,13 @@ pub const ICONE_32_RGBA: &[u8] = include_bytes!("../icones/cue2chd-32.rgba");
 /// Ícone 256×256 em PNG (para o `NSImage` do macOS).
 pub const ICONE_256_PNG: &[u8] = include_bytes!("../icones/cue2chd-256.png");
 
+// Tamanhos conferidos em tempo de compilação: as GUIs montam o ícone a
+// partir destes bytes assumindo exatamente estas dimensões (no Linux,
+// `chunks_exact(4)` descartaria em silêncio um resto parcial).
+const _: () = assert!(ICONE_64_RGBA.len() == 64 * 64 * 4);
+const _: () = assert!(ICONE_32_RGBA.len() == 32 * 32 * 4);
+const _: () = assert!(ICONE_256_PNG.len() > 8);
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -31,6 +38,6 @@ mod testes {
     fn icones_embutidos_com_tamanho_certo() {
         assert_eq!(ICONE_64_RGBA.len(), 64 * 64 * 4);
         assert_eq!(ICONE_32_RGBA.len(), 32 * 32 * 4);
-        assert_eq!(&ICONE_256_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(ICONE_256_PNG.get(..8), Some(&b"\x89PNG\r\n\x1a\n"[..]));
     }
 }

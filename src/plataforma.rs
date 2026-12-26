@@ -48,9 +48,9 @@ pub const TEM_GUI: bool = cfg!(any(windows, target_os = "linux", target_os = "ma
 
 /// Descrição explícita da interface desta versão-sistema.
 pub const INTERFACE: &str = if cfg!(windows) {
-    "executável único cue2chd (.exe, com ícone oficial): GUI nativa Win32 (sem argumentos) + CLI completa (com comandos)"
+    "executável único cue2chd (.exe com ícone oficial embutido): GUI nativa Win32 (sem argumentos) + CLI completa (com comandos)"
 } else if cfg!(target_os = "linux") {
-    "executável único cue2chd (.elf, com ícone oficial): GUI nativa X11 (sem argumentos; Wayland via XWayland) + CLI completa (com comandos)"
+    "executável único cue2chd (.elf, ícone oficial na janela): GUI nativa X11 (sem argumentos; Wayland via XWayland) + CLI completa (com comandos)"
 } else if cfg!(target_os = "macos") {
     "CUE2CHD.app dentro de imagem de disco .dmg (com ícone oficial): GUI nativa Cocoa/AppKit (sem argumentos) + CLI completa (com comandos)"
 } else {
@@ -66,8 +66,9 @@ pub fn linha_versao_sistema() -> String {
 /// Tabela de plataformas, igual no README, na ajuda e no Sobre.
 pub const TABELA_PLATAFORMAS: &str = "\
 Plataformas e interfaces do CUE2CHD (executável único por plataforma):
-  Windows ........ .exe com ícone oficial: GUI nativa Win32 + CLI completa
-  Linux .......... .elf com ícone oficial: GUI nativa X11 (Wayland via
+  Windows ........ .exe com ícone oficial embutido: GUI nativa Win32
+                   + CLI completa
+  Linux .......... .elf com ícone oficial na janela: GUI nativa X11 (Wayland via
                    XWayland) + CLI completa
   macOS .......... .dmg com CUE2CHD.app e ícone oficial: GUI nativa
                    Cocoa/AppKit + CLI completa
@@ -95,12 +96,14 @@ pub fn texto_sobre() -> String {
 }
 
 /// Texto explicativo sobre o ISO, visível nas três GUIs.
-pub const TEXTO_ISO: &str = "Sobre o ISO: guarda só a trilha de dados e funciona em qualquer emulador. \
+pub const TEXTO_ISO: &str =
+    "Sobre o ISO: guarda só a trilha de dados e funciona em qualquer emulador. \
 É completo quando o jogo é só dados ou tem a música dentro dos dados, mas perde trilhas de áudio \
 separadas (PS1, Sega CD, Saturn, PC Engine CD). Nesses casos, o CHD guarda o disco inteiro.";
 
 /// Aviso específico quando o .cue tem áudio e o destino inclui ISO.
-pub const AVISO_AUDIO_ISO: &str = "ATENÇÃO: este .cue tem trilha(s) de áudio e o ISO NÃO as carrega: \
+pub const AVISO_AUDIO_ISO: &str =
+    "ATENÇÃO: este .cue tem trilha(s) de áudio e o ISO NÃO as carrega: \
 o ISO guarda só a trilha de dados. Para o disco completo, converta para CHD.";
 
 #[cfg(test)]
@@ -119,5 +122,18 @@ mod testes {
         assert!(linha_versao_sistema().contains(SISTEMA));
         assert!(texto_sobre().contains("GPL"));
         assert!(TABELA_PLATAFORMAS.contains("Outros sistemas"));
+        // A tabela promete, por plataforma: Windows .exe, Linux .elf,
+        // macOS .dmg — todos GUI + CLI — e versão CLI explícita nos demais.
+        for trecho in [
+            ".exe",
+            ".elf",
+            ".dmg",
+            "GUI nativa Win32",
+            "GUI nativa X11",
+            "Cocoa/AppKit",
+            "versão CLI",
+        ] {
+            assert!(TABELA_PLATAFORMAS.contains(trecho), "tabela sem: {trecho}");
+        }
     }
 }

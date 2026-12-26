@@ -14,7 +14,10 @@
 //! o formato que qualquer emulador lê. ISO não carrega trilhas de áudio:
 //! quem chama recebe o aviso explícito para mostrar ao usuário.
 
-use crate::disco::{ler_setor_bruto, Disco, Resultado, TipoTrilha, Trilha};
+use crate::disco::{
+    caminho_parcial, concluir_parcial, recusar_saida_sobre_entrada, validar_disco, Disco,
+    Resultado, TipoTrilha, Trilha,
+};
 use crate::hash::{hex, Md5, Sha1};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -31,9 +34,25 @@ pub struct RelatorioIso {
 }
 
 /// Setor de usuário de 2048 bytes a partir do setor bruto da trilha.
-fn setor_usuario(trilha: &Trilha, bruto: &[u8]) -> ([u8; 2048], Option<String>) {
+/// Erro (não panic de fatia) se o setor bruto vier curto demais.
+fn setor_usuario(trilha: &Trilha, bruto: &[u8]) -> Resultado<([u8; 2048], Option<String>)> {
+    let necessario = match trilha.tipo {
+        TipoTrilha::Modo1 | TipoTrilha::Modo2Form1 => 2048,
+        TipoTrilha::Modo1Raw => 16 + 2048,
+        TipoTrilha::Modo2 => 8 + 2048,
+        TipoTrilha::Modo2Raw => 24 + 2048,
+        TipoTrilha::Audio => 0,
+    };
+    if bruto.len() < necessario {
+        return Err(format!(
+            "trilha {}: setor bruto de {} bytes, curto demais para {} (precisa de pelo menos {necessario})",
+            trilha.numero,
+            bruto.len(),
+            trilha.tipo.nome_chd()
+        ));
+    }
     let mut saida = [0u8; 2048];
-    match trilha.tipo {
+    Ok(match trilha.tipo {
         TipoTrilha::Modo1 | TipoTrilha::Modo2Form1 => {
             saida.copy_from_slice(&bruto[..2048]);
             (saida, None)
@@ -66,7 +85,7 @@ fn setor_usuario(trilha: &Trilha, bruto: &[u8]) -> ([u8; 2048], Option<String>) 
             )
         }
         TipoTrilha::Audio => (saida, Some("trilha de áudio não vai para ISO".into())),
-    }
+    })
 }
 
 pub fn escrever_iso(
@@ -74,9 +93,33 @@ pub fn escrever_iso(
     destino: &Path,
     progresso: &mut dyn FnMut(u64, u64),
 ) -> Resultado<RelatorioIso> {
+    validar_disco(disco)?;
+    recusar_saida_sobre_entrada(disco, destino)?;
+    // Grava em arquivo parcial e só renomeia no fim: erro no meio não
+    // deixa ISO parcial com cara de pronto nem destrói o que já havia.
+    let parcial = caminho_parcial(destino)?;
+    match escrever_iso_para(disco, &parcial, progresso) {
+        Ok(relatorio) => {
+            concluir_parcial(&parcial, destino)?;
+            Ok(relatorio)
+        }
+        Err(erro) => {
+            let _ = std::fs::remove_file(&parcial);
+            Err(erro)
+        }
+    }
+}
+
+fn escrever_iso_para(
+    disco: &Disco,
+    destino: &Path,
+    progresso: &mut dyn FnMut(u64, u64),
+) -> Resultado<RelatorioIso> {
     let trilha = disco
         .primeira_dados()
-        .ok_or("este disco não tem trilha de dados: ISO só guarda dados (use CHD para disco de áudio)")?
+        .ok_or(
+            "este disco não tem trilha de dados: ISO só guarda dados (use CHD para disco de áudio)",
+        )?
         .clone();
     let mut avisos: Vec<String> = Vec::new();
     let audios = disco
@@ -101,34 +144,74 @@ pub fn escrever_iso(
         ));
     }
 
-    // Começa no INDEX 01 (pula o pregap físico gravado).
-    let inicio = if trilha.pregap_fisico { trilha.pregap } else { 0 };
-    let setores = trilha.quadros - inicio;
+    // Começa no INDEX 01 (pula o pregap físico gravado). validar_disco
+    // já garante pregap físico < quadros; o checked é cinto e suspensório
+    // (antes, pregap maior que a trilha dava underflow aqui).
+    let inicio = if trilha.pregap_fisico {
+        trilha.pregap
+    } else {
+        0
+    };
+    let setores = trilha.quadros.checked_sub(inicio).ok_or_else(|| {
+        format!(
+            "trilha {}: pregap físico de {} quadros maior que a trilha ({} quadros)",
+            trilha.numero, inicio, trilha.quadros
+        )
+    })?;
+    if setores == 0 {
+        return Err(format!(
+            "trilha {} sem setores de dados depois do pregap",
+            trilha.numero
+        ));
+    }
+    // Abre o BIN uma vez e lê em sequência (antes abria o arquivo a
+    // cada setor: centenas de milhares de aberturas num disco cheio).
+    let mut bin = File::open(&trilha.arquivo)
+        .map_err(|e| format!("não consegui abrir '{}': {e}", trilha.arquivo.display()))?;
+    let deslocamento = trilha
+        .inicio_no_arquivo
+        .checked_add(inicio)
+        .and_then(|q| q.checked_mul(trilha.tamanho_setor as u64))
+        .ok_or_else(|| format!("trilha {}: posição grande demais", trilha.numero))?;
+    bin.seek(SeekFrom::Start(deslocamento))
+        .map_err(|e| format!("erro de leitura em '{}': {e}", trilha.arquivo.display()))?;
     let mut arquivo = File::create(destino)
         .map_err(|e| format!("não consegui criar '{}': {e}", destino.display()))?;
     let mut sha = Sha1::novo();
     let mut md5 = Md5::novo();
     let mut avisou_forma2 = false;
+    let mut bruto = vec![0u8; trilha.tamanho_setor];
     for i in 0..setores {
-        let bruto = ler_setor_bruto(&trilha, inicio + i)?;
-        let (setor, aviso) = setor_usuario(&trilha, &bruto);
+        bin.read_exact(&mut bruto).map_err(|e| {
+            format!(
+                "erro de leitura em '{}' no setor {} da trilha {} (arquivo truncado?): {e}",
+                trilha.arquivo.display(),
+                inicio + i,
+                trilha.numero
+            )
+        })?;
+        let (setor, aviso) = setor_usuario(&trilha, &bruto)?;
         if let Some(aviso) = aviso {
             if !avisou_forma2 {
                 avisos.push(aviso);
                 avisou_forma2 = true;
             }
         }
-        arquivo.write_all(&setor).map_err(|e| e.to_string())?;
+        arquivo
+            .write_all(&setor)
+            .map_err(|e| format!("erro de escrita no ISO: {e}"))?;
         sha.atualizar(&setor);
         md5.atualizar(&setor);
         progresso(i + 1, setores);
     }
-    arquivo.flush().map_err(|e| e.to_string())?;
+    arquivo
+        .flush()
+        .map_err(|e| format!("erro de escrita no ISO: {e}"))?;
     drop(arquivo);
 
     let estrutura = validar_iso(destino)?;
     Ok(RelatorioIso {
-        bytes_saida: setores * 2048,
+        bytes_saida: setores.saturating_mul(2048),
         setores,
         trilha: trilha.numero,
         sha1: hex(&sha.finalizar()),
@@ -141,14 +224,21 @@ pub fn escrever_iso(
 /// Valida a estrutura ISO 9660: tamanho múltiplo de 2048 e descritores
 /// de volume (primário, suplementar/Joliet e terminador) a partir do setor 16.
 pub fn validar_iso(caminho: &Path) -> Resultado<Vec<String>> {
-    let mut arquivo =
-        File::open(caminho).map_err(|e| format!("não consegui abrir '{}': {e}", caminho.display()))?;
-    let tamanho = arquivo.metadata().map_err(|e| e.to_string())?.len();
+    let mut arquivo = File::open(caminho)
+        .map_err(|e| format!("não consegui abrir '{}': {e}", caminho.display()))?;
+    let meta = arquivo
+        .metadata()
+        .map_err(|e| format!("não consegui ler '{}': {e}", caminho.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "'{}' não é um arquivo comum (é pasta ou dispositivo?)",
+            caminho.display()
+        ));
+    }
+    let tamanho = meta.len();
     let mut linhas: Vec<String> = Vec::new();
     if tamanho % 2048 != 0 {
-        linhas.push(format!(
-            "ATENÇÃO: tamanho {tamanho} não é múltiplo de 2048"
-        ));
+        linhas.push(format!("ATENÇÃO: tamanho {tamanho} não é múltiplo de 2048"));
     } else {
         linhas.push(format!(
             "tamanho múltiplo de 2048: {} setores",
@@ -167,9 +257,11 @@ pub fn validar_iso(caminho: &Path) -> Resultado<Vec<String>> {
         }
         arquivo
             .seek(SeekFrom::Start(setor * 2048))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("erro de leitura em '{}': {e}", caminho.display()))?;
         let mut cabecalho = [0u8; 64];
-        arquivo.read_exact(&mut cabecalho).map_err(|e| e.to_string())?;
+        arquivo
+            .read_exact(&mut cabecalho)
+            .map_err(|e| format!("erro de leitura em '{}': {e}", caminho.display()))?;
         if &cabecalho[1..6] != b"CD001" {
             if setor == 16 {
                 linhas.push(
@@ -192,9 +284,11 @@ pub fn validar_iso(caminho: &Path) -> Resultado<Vec<String>> {
                 // Tamanho do volume declarado (both-endian, campo em 80).
                 arquivo
                     .seek(SeekFrom::Start(setor * 2048 + 80))
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| format!("erro de leitura em '{}': {e}", caminho.display()))?;
                 let mut campo = [0u8; 8];
-                arquivo.read_exact(&mut campo).map_err(|e| e.to_string())?;
+                arquivo
+                    .read_exact(&mut campo)
+                    .map_err(|e| format!("erro de leitura em '{}': {e}", caminho.display()))?;
                 let declarado = u32::from_le_bytes([campo[0], campo[1], campo[2], campo[3]]);
                 if declarado as u64 == tamanho / 2048 {
                     linhas.push(format!(
@@ -207,9 +301,7 @@ pub fn validar_iso(caminho: &Path) -> Resultado<Vec<String>> {
                     ));
                 }
             }
-            2 => linhas.push(format!(
-                "setor {setor}: descritor suplementar (Joliet/UDF)"
-            )),
+            2 => linhas.push(format!("setor {setor}: descritor suplementar (Joliet/UDF)")),
             0 => linhas.push(format!("setor {setor}: registro de boot (El Torito)")),
             255 => {
                 achou_terminador = true;

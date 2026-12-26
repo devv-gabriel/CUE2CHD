@@ -16,8 +16,8 @@
 //! É o fluxo cru que o CHD usa nos codecs `zlib`/`cdzl` (sem cabeçalho zlib).
 
 const COMPRIMENTOS_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-    131, 163, 195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
 ];
 const COMPRIMENTOS_EXTRA: [u32; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
@@ -27,8 +27,8 @@ const DISTANCIAS_BASE: [u16; 30] = [
     2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ];
 const DISTANCIAS_EXTRA: [u32; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-    13, 13,
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
 ];
 const ORDEM_COMPRIMENTOS: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -122,6 +122,11 @@ impl EscritorBits {
         }
     }
     fn escrever(&mut self, valor: u32, quantidade: u32) {
+        // Guardas contra shift inválido: os chamadores internos usam no
+        // máximo 15 bits, mas quantidade 0 ou >= 32 derrubaria o processo.
+        if quantidade == 0 || quantidade >= 32 {
+            return;
+        }
         self.acumulador |= (valor & ((1u32 << quantidade) - 1)) << self.bits;
         self.bits += quantidade;
         while self.bits >= 8 {
@@ -132,6 +137,9 @@ impl EscritorBits {
     }
     /// Código de Huffman: os bits vão do mais significativo para o menos.
     fn escrever_codigo(&mut self, codigo: u32, comprimento: u32) {
+        if comprimento == 0 || comprimento >= 32 {
+            return;
+        }
         let invertido = codigo.reverse_bits() >> (32 - comprimento);
         self.escrever(invertido, comprimento);
     }
@@ -198,10 +206,10 @@ fn comprimentos_huffman(frequencias: &[u32], limite: u8) -> Vec<u8> {
             return;
         }
         if let Some(e) = &no.esquerda {
-            profundidade(e, nivel + 1, saida);
+            profundidade(e, nivel.saturating_add(1), saida);
         }
         if let Some(d) = &no.direita {
-            profundidade(d, nivel + 1, saida);
+            profundidade(d, nivel.saturating_add(1), saida);
         }
     }
     let mut nos: Vec<No> = usados
@@ -258,13 +266,16 @@ fn comprimentos_huffman(frequencias: &[u32], limite: u8) -> Vec<u8> {
     let mut limitados = vec![0u8; n];
     for (_, simbolos) in atual.iter().take(2 * usados.len() - 2) {
         for &s in simbolos {
-            limitados[s] += 1;
+            limitados[s] = limitados[s].saturating_add(1);
         }
     }
     limitados
 }
 
 fn simbolo_comprimento(comprimento: u16) -> (usize, u32, u32) {
+    // Total, sem unreachable: o LZ77 só gera 3..=258, mas um valor fora
+    // disso é limitado em vez de derrubar o processo.
+    let comprimento = comprimento.clamp(3, 258);
     for i in (0..29).rev() {
         if comprimento >= COMPRIMENTOS_BASE[i] {
             return (
@@ -274,16 +285,21 @@ fn simbolo_comprimento(comprimento: u16) -> (usize, u32, u32) {
             );
         }
     }
-    unreachable!()
+    (257, 0, 0)
 }
 
 fn simbolo_distancia(distancia: u16) -> (usize, u32, u32) {
+    let distancia = distancia.clamp(1, 32768);
     for i in (0..30).rev() {
         if distancia >= DISTANCIAS_BASE[i] {
-            return (i, (distancia - DISTANCIAS_BASE[i]) as u32, DISTANCIAS_EXTRA[i]);
+            return (
+                i,
+                (distancia - DISTANCIAS_BASE[i]) as u32,
+                DISTANCIAS_EXTRA[i],
+            );
         }
     }
-    unreachable!()
+    (0, 0, 0)
 }
 
 fn custo_bits(simbolos: &[Simbolo], comp_lit: &[u8], comp_dist: &[u8]) -> u64 {
@@ -342,7 +358,7 @@ pub fn comprimir(dados: &[u8]) -> Vec<u8> {
     let simbolos = simbolos_lz77(dados);
     // Frequências para o bloco dinâmico.
     let mut freq_lit = vec![0u32; 288];
-    let mut freq_dist = vec![0u32; 32];
+    let mut freq_dist = [0u32; 32];
     freq_lit[256] = 1;
     for s in &simbolos {
         match *s {
@@ -401,9 +417,9 @@ pub fn comprimir(dados: &[u8]) -> Vec<u8> {
         #[derive(Clone, Copy)]
         enum Item {
             Valor(u8),
-            Repete(u8),       // 16 + 2 bits
-            ZerosCurtos(u8),  // 17 + 3 bits
-            ZerosLongos(u8),  // 18 + 7 bits
+            Repete(u8),      // 16 + 2 bits
+            ZerosCurtos(u8), // 17 + 3 bits
+            ZerosLongos(u8), // 18 + 7 bits
         }
         let mut itens: Vec<Item> = Vec::new();
         let mut i = 0;
@@ -506,6 +522,12 @@ impl<'a> LeitorBits<'a> {
         }
     }
     fn ler(&mut self, quantidade: u32) -> Result<u32, String> {
+        if quantidade == 0 {
+            return Ok(0);
+        }
+        if quantidade > 32 {
+            return Err("leitura de bits DEFLATE grande demais".to_string());
+        }
         while self.bits < quantidade {
             if self.posicao >= self.dados.len() {
                 return Err("fluxo DEFLATE truncado".to_string());
@@ -536,6 +558,9 @@ struct Decodificador {
 impl Decodificador {
     fn novo(comprimentos: &[u8]) -> Result<Self, String> {
         let maximo = *comprimentos.iter().max().unwrap_or(&0);
+        if maximo > 15 {
+            return Err("comprimento de Huffman acima de 15 no DEFLATE".to_string());
+        }
         // Comprimentos sobrescritos (Kraft > 1) nunca são válidos: os
         // códigos canônicos colidiriam e a decodificação sairia errada
         // em silêncio. Código incompleto de um símbolo só (distância
@@ -570,10 +595,17 @@ impl Decodificador {
     }
 }
 
-/// Descomprime DEFLATE cru. Se `esperado` for dado, confere o tamanho.
+/// Descomprime DEFLATE cru. Se `esperado` for dado, confere o tamanho
+/// e nunca produz mais que ele. Sem `esperado`, a saída pode ser muito
+/// maior que a entrada (é a natureza do DEFLATE): quem lê formato não
+/// confiável deve sempre passar o tamanho esperado.
 pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, String> {
     let mut leitor = LeitorBits::novo(dados);
-    let mut saida: Vec<u8> = Vec::with_capacity(esperado.unwrap_or(0));
+    // Pré-alocação limitada: `esperado` vem do cabeçalho do arquivo e
+    // um valor absurdo não pode virar tentativa de alocar gigabytes
+    // antes de ler um único byte do fluxo.
+    let pre_aloca = esperado.unwrap_or(0).min(1 << 20);
+    let mut saida: Vec<u8> = Vec::with_capacity(pre_aloca);
     loop {
         let final_bloco = leitor.ler(1)?;
         let tipo = leitor.ler(2)?;
@@ -584,6 +616,14 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                 let complemento = leitor.ler(16)? as usize;
                 if comprimento != (!complemento & 0xffff) {
                     return Err("bloco gravado DEFLATE com comprimento inválido".to_string());
+                }
+                // Confere antes de expandir: sem isto, blocos gravados
+                // em sequência produziam a saída inteira mesmo com
+                // `esperado` pequeno (o erro só vinha no fim).
+                if let Some(esperado) = esperado {
+                    if saida.len() + comprimento > esperado {
+                        return Err("DEFLATE produziu mais bytes que o esperado".into());
+                    }
                 }
                 for _ in 0..comprimento {
                     saida.push(leitor.ler(8)? as u8);
@@ -615,20 +655,19 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                             0..=15 => sequencia.push(simbolo as u8),
                             16 => {
                                 let repete = leitor.ler(2)? as usize + 3;
-                                let valor = *sequencia
-                                    .last()
-                                    .ok_or("RLE de comprimentos sem anterior")?;
+                                let valor =
+                                    *sequencia.last().ok_or("RLE de comprimentos sem anterior")?;
                                 for _ in 0..repete {
                                     sequencia.push(valor);
                                 }
                             }
                             17 => {
                                 let repete = leitor.ler(3)? as usize + 3;
-                                sequencia.extend(std::iter::repeat(0).take(repete));
+                                sequencia.extend(std::iter::repeat_n(0, repete));
                             }
                             18 => {
                                 let repete = leitor.ler(7)? as usize + 11;
-                                sequencia.extend(std::iter::repeat(0).take(repete));
+                                sequencia.extend(std::iter::repeat_n(0, repete));
                             }
                             _ => return Err("símbolo inválido nos comprimentos DEFLATE".into()),
                         }
@@ -642,6 +681,9 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                     dist.resize(32, 0);
                     (lit, dist)
                 };
+                if comp_lit.get(256).copied().unwrap_or(0) == 0 {
+                    return Err("DEFLATE sem código de fim de bloco (símbolo 256)".to_string());
+                }
                 let dec_lit = Decodificador::novo(&comp_lit)?;
                 let dec_dist = Decodificador::novo(&comp_dist)?;
                 loop {
@@ -661,6 +703,11 @@ pub fn descomprimir(dados: &[u8], esperado: Option<usize>) -> Result<Vec<u8>, St
                                 + leitor.ler(DISTANCIAS_EXTRA[simbolo_dist])? as usize;
                             if distancia > saida.len() {
                                 return Err("cópia DEFLATE antes do início".into());
+                            }
+                            if let Some(esperado) = esperado {
+                                if saida.len() + comprimento > esperado {
+                                    return Err("DEFLATE produziu mais bytes que o esperado".into());
+                                }
                             }
                             let inicio = saida.len() - distancia;
                             for k in 0..comprimento {
@@ -756,8 +803,8 @@ mod testes {
             match rodada % 4 {
                 0 => {
                     for f in frequencias.iter_mut() {
-                        *f = [0, 0, 1, 2, 3, 5, 10, 100, 1000, 100_000]
-                            [(aleatorio() % 10) as usize];
+                        *f =
+                            [0, 0, 1, 2, 3, 5, 10, 100, 1000, 100_000][(aleatorio() % 10) as usize];
                     }
                 }
                 1 => {

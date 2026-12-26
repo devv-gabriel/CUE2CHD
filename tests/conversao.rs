@@ -6,6 +6,7 @@
 // pela Free Software Foundation.
 //
 // SPDX-License-Identifier: GPL-3.0-only
+#![allow(clippy::manual_is_multiple_of)] // compatibilidade com Rust mais antigo
 
 use conversor_cue_bin::chd::{self, Compressao};
 use conversor_cue_bin::disco;
@@ -66,7 +67,10 @@ fn modo2_com_audio_pregap_fisico() {
     assert!(disco.tem_audio());
 
     // CHD comprimido e sem compressão verificam.
-    for (nome, compressao) in [("misto.chd", Compressao::Cdzl), ("sem.chd", Compressao::Nenhuma)] {
+    for (nome, compressao) in [
+        ("misto.chd", Compressao::Cdzl),
+        ("sem.chd", Compressao::Nenhuma),
+    ] {
         let destino = pasta.join(nome);
         chd::escrever_chd(&disco, &destino, compressao, &mut |_, _| {}).unwrap();
         let verificacao = chd::verificar(&destino, &mut |_, _| {}).unwrap();
@@ -80,7 +84,10 @@ fn modo2_com_audio_pregap_fisico() {
     // ISO só com dados, aviso de áudio e estrutura válida.
     let relatorio = iso::escrever_iso(&disco, &pasta.join("misto.iso"), &mut |_, _| {}).unwrap();
     assert_eq!(relatorio.setores, 400);
-    assert!(relatorio.avisos.iter().any(|a| a.contains("não carrega áudio")));
+    assert!(relatorio
+        .avisos
+        .iter()
+        .any(|a| a.contains("não carrega áudio")));
     assert!(relatorio
         .estrutura
         .iter()

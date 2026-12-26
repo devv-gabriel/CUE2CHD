@@ -9,19 +9,25 @@
 // GARANTIA. Veja a GNU General Public License para mais detalhes.
 //
 // SPDX-License-Identifier: GPL-3.0-only
+// Compatibilidade com Rust estável mais antigo: as sugestões do clippy
+// abaixo usam APIs recentes (is_multiple_of, as_chunks, is_none_or).
+#![allow(clippy::manual_is_multiple_of)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
+#![allow(clippy::unnecessary_map_or)]
+#![allow(clippy::assertions_on_constants)]
 
 //! CUE2CHD — conversor de imagens CUE/BIN para CHD v5 e ISO 9660.
 //! Rust puro, zero dependências externas, qualquer sistema operacional.
 
 pub mod chd;
 pub mod conversao;
-pub mod gui;
-pub mod icone;
-pub mod plataforma;
 pub mod deflate;
 pub mod disco;
+pub mod gui;
 pub mod hash;
+pub mod icone;
 pub mod iso;
+pub mod plataforma;
 
 pub const NOME: &str = "CUE2CHD";
 pub const VERSAO: &str = env!("CARGO_PKG_VERSION");

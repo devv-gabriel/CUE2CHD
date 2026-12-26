@@ -63,13 +63,23 @@ impl Sha1 {
     fn processar(&mut self, bloco: &[u8; 64]) {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([bloco[i * 4], bloco[i * 4 + 1], bloco[i * 4 + 2], bloco[i * 4 + 3]]);
+            w[i] = u32::from_be_bytes([
+                bloco[i * 4],
+                bloco[i * 4 + 1],
+                bloco[i * 4 + 2],
+                bloco[i * 4 + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
-        let (mut a, mut b, mut c, mut d, mut e) =
-            (self.estado[0], self.estado[1], self.estado[2], self.estado[3], self.estado[4]);
+        let (mut a, mut b, mut c, mut d, mut e) = (
+            self.estado[0],
+            self.estado[1],
+            self.estado[2],
+            self.estado[3],
+            self.estado[4],
+        );
         for (i, &wi) in w.iter().enumerate() {
             let (f, k) = match i {
                 0..=19 => ((b & c) | ((!b) & d), 0x5a827999u32),
@@ -185,9 +195,19 @@ impl Md5 {
     fn processar(&mut self, bloco: &[u8; 64]) {
         let mut m = [0u32; 16];
         for i in 0..16 {
-            m[i] = u32::from_le_bytes([bloco[i * 4], bloco[i * 4 + 1], bloco[i * 4 + 2], bloco[i * 4 + 3]]);
+            m[i] = u32::from_le_bytes([
+                bloco[i * 4],
+                bloco[i * 4 + 1],
+                bloco[i * 4 + 2],
+                bloco[i * 4 + 3],
+            ]);
         }
-        let (mut a, mut b, mut c, mut d) = (self.estado[0], self.estado[1], self.estado[2], self.estado[3]);
+        let (mut a, mut b, mut c, mut d) = (
+            self.estado[0],
+            self.estado[1],
+            self.estado[2],
+            self.estado[3],
+        );
         for i in 0..64 {
             let (f, g) = match i / 16 {
                 0 => ((b & c) | ((!b) & d), i),
@@ -195,10 +215,7 @@ impl Md5 {
                 2 => (b ^ c ^ d, (3 * i + 5) % 16),
                 _ => (c ^ (b | !d), (7 * i) % 16),
             };
-            let tmp = f
-                .wrapping_add(a)
-                .wrapping_add(MD5_K[i])
-                .wrapping_add(m[g]);
+            let tmp = f.wrapping_add(a).wrapping_add(MD5_K[i]).wrapping_add(m[g]);
             a = d;
             d = c;
             c = b;
@@ -228,7 +245,12 @@ impl Md5 {
 
 /// CRC-16/CCITT-FALSE (polinômio 0x1021, inicial 0xFFFF), o do CHD v5.
 pub fn crc16_ccitt(dados: &[u8]) -> u16 {
-    let mut crc: u16 = 0xffff;
+    crc16_ccitt_parcial(0xffff, dados)
+}
+
+/// Continua um CRC-16 a partir de um valor parcial, sem precisar
+/// juntar todos os dados num buffer só (ex.: o mapa expandido do CHD).
+pub fn crc16_ccitt_parcial(mut crc: u16, dados: &[u8]) -> u16 {
     for &byte in dados {
         crc ^= (byte as u16) << 8;
         for _ in 0..8 {
@@ -251,11 +273,11 @@ mod testes {
     use super::*;
     #[test]
     fn vetores() {
-        assert_eq!(hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert_eq!(
-            hex(&sha1(b"")),
-            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
         );
+        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
         let mut m = Md5::novo();
         m.atualizar(b"abc");
         assert_eq!(hex(&m.finalizar()), "900150983cd24fb0d6963f7d28e17f72");

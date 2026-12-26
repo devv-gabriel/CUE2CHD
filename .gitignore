@@ -1,3 +1,11 @@
 /target
+/dist
 *.chd
 *.iso
+__pycache__/
+.DS_Store
+Thumbs.db
+# Temporários da CLI/scripts se o processo morrer no meio da gravação.
+.*.cue2chd-tmp-*
+.dist-tmp-*
+.cue2chd-tmp-*

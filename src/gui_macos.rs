@@ -40,7 +40,8 @@ use crate::plataforma;
 use crate::{icone, NOME, VERSAO};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 // ---------------------------------------------------------------------
 // Tipos Objective-C / AppKit (macOS de 64 bits: arm64 e x86_64)
@@ -71,20 +72,21 @@ const POLITICA_REGULAR: isize = 0;
 // NSButtonType
 const BOTAO_MARCAR: isize = 3; // NSButtonTypeSwitch (caixa de marcar)
 const BOTAO_RADIO: isize = 4; // NSButtonTypeRadio
-// NSBezelStyle
+                              // NSBezelStyle
 const MOLDURA_ARREDONDADA: isize = 1; // NSBezelStyleRounded
-// NSControlStateValue
+                                      // NSControlStateValue
 const ESTADO_LIGADO: isize = 1;
 const ESTADO_DESLIGADO: isize = 0;
 // NSProgressIndicatorStyle
 const PROGRESSO_BARRA: isize = 0;
 // NSBorderType
 const BORDA_AFUNDADA: isize = 2; // NSBezelBorder
-// NSTitlePosition
+                                 // NSTitlePosition
 const TITULO_NO_TOPO: isize = 2; // NSAtTop
-// NSLineBreakMode
+                                 // NSLineBreakMode
 const QUEBRA_POR_PALAVRA: isize = 0;
 // NSAutoresizingMaskOptions
+const REDIM_MARGEM_ESQUERDA: usize = 1 << 0;
 const REDIM_LARGURA: usize = 1 << 1;
 const REDIM_ALTURA: usize = 1 << 4;
 const REDIM_MARGEM_INFERIOR: usize = 1 << 3;
@@ -144,7 +146,12 @@ extern "C" {
     fn sel_registerName(nome: *const c_char) -> Sel;
     fn objc_allocateClassPair(superclasse: Id, nome: *const c_char, bytes_extras: usize) -> Id;
     fn objc_registerClassPair(classe: Id);
-    fn class_addMethod(classe: Id, metodo: Sel, implementacao: *const c_void, tipos: *const c_char) -> Bool;
+    fn class_addMethod(
+        classe: Id,
+        metodo: Sel,
+        implementacao: *const c_void,
+        tipos: *const c_char,
+    ) -> Bool;
     /// Declarado sem assinatura de propósito: nunca é chamado assim.
     /// Cada chamada converte este ponteiro para a assinatura exata do
     /// método (ver `enviar`, `enviar1`, ...), como exige o ABI arm64.
@@ -153,22 +160,19 @@ extern "C" {
 
 /// Envia mensagem sem argumentos: `[objeto metodo]`.
 unsafe fn enviar<R>(objeto: Id, metodo: Sel) -> R {
-    let funcao: extern "C" fn(Id, Sel) -> R =
-        std::mem::transmute(objc_msgSend as *const ());
+    let funcao: extern "C" fn(Id, Sel) -> R = std::mem::transmute(objc_msgSend as *const ());
     funcao(objeto, metodo)
 }
 
 /// Envia mensagem com um argumento: `[objeto metodo:a]`.
 unsafe fn enviar1<A, R>(objeto: Id, metodo: Sel, a: A) -> R {
-    let funcao: extern "C" fn(Id, Sel, A) -> R =
-        std::mem::transmute(objc_msgSend as *const ());
+    let funcao: extern "C" fn(Id, Sel, A) -> R = std::mem::transmute(objc_msgSend as *const ());
     funcao(objeto, metodo, a)
 }
 
 /// Envia mensagem com dois argumentos.
 unsafe fn enviar2<A, B, R>(objeto: Id, metodo: Sel, a: A, b: B) -> R {
-    let funcao: extern "C" fn(Id, Sel, A, B) -> R =
-        std::mem::transmute(objc_msgSend as *const ());
+    let funcao: extern "C" fn(Id, Sel, A, B) -> R = std::mem::transmute(objc_msgSend as *const ());
     funcao(objeto, metodo, a, b)
 }
 
@@ -187,18 +191,32 @@ unsafe fn enviar4<A, B, C, D, R>(objeto: Id, metodo: Sel, a: A, b: B, c: C, d: D
 }
 
 fn classe(nome: &str) -> Id {
-    let nome_c = CString::new(nome).unwrap();
-    unsafe { objc_getClass(nome_c.as_ptr()) }
+    // Nome inválido (não acontece nos literais daqui) vira classe
+    // nula: mensagem para nulo é inofensiva no Objective-C, pânico
+    // dentro de um retorno de chamada do AppKit não seria.
+    match CString::new(nome) {
+        Ok(nome_c) => unsafe { objc_getClass(nome_c.as_ptr()) },
+        Err(_) => NULO,
+    }
 }
 
 fn seletor(nome: &str) -> Sel {
-    let nome_c = CString::new(nome).unwrap();
+    let nome_c = CString::new(nome).unwrap_or_default();
     unsafe { sel_registerName(nome_c.as_ptr()) }
 }
 
 /// `NSString` autoreleased a partir de texto Rust (UTF-8).
 fn texto_ns(texto: &str) -> Id {
-    let texto_c = CString::new(texto).unwrap_or_else(|_| CString::new("").unwrap());
+    // NUL no meio do texto (ex.: linha de registro) é removido, em vez
+    // de transformar o texto inteiro em vazio.
+    let limpo;
+    let texto = if texto.contains('\0') {
+        limpo = texto.replace('\0', "");
+        &limpo
+    } else {
+        texto
+    };
+    let texto_c = CString::new(texto).unwrap_or_default();
     unsafe {
         enviar1::<*const c_char, Id>(
             classe("NSString"),
@@ -282,13 +300,46 @@ enum Evento {
 
 static FILA: Mutex<Vec<Evento>> = Mutex::new(Vec::new());
 
+/// Trava um mutex sem entrar em pânico se ele estiver envenenado.
+fn travar<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|envenenado| envenenado.into_inner())
+}
+
+/// Executa um retorno de chamada do AppKit sem deixar pânico atravessar
+/// a fronteira para o código Objective-C (isso abortaria o processo).
+fn proteger<R>(acao: impl FnOnce() -> R) -> Option<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(acao)).ok()
+}
+
+/// Já há um aviso `atualizarInterface:` a caminho da thread principal?
+/// Sem isto, cada linha de registro enfileirava um aviso (a maioria
+/// drenando fila vazia) e inundava o laço de eventos.
+static AVISO_PENDENTE: AtomicBool = AtomicBool::new(false);
+
 /// Enfileira um evento e acorda a thread principal. Chamado só pela
 /// thread de conversão, que não pode tocar o AppKit diretamente — a
 /// única chamada Objective-C aqui é o aviso, que é seguro entre threads.
 fn enfileirar(evento: Evento) {
-    FILA.lock().unwrap().push(evento);
-    let controle = ESTADO.lock().unwrap().controle;
+    {
+        let mut fila = travar(&FILA);
+        fila.push(evento);
+        // Teto para a fila não crescer sem limite se a thread
+        // principal ficar bloqueada (ex.: diálogo modal) durante a
+        // conversão. O evento Fim é o último e nunca é descartado
+        // por este corte, que tira do começo.
+        if fila.len() > 10_000 {
+            let excesso = fila.len() - 10_000;
+            fila.drain(..excesso);
+        }
+    }
+    if AVISO_PENDENTE.swap(true, Ordering::SeqCst) {
+        return; // já há aviso a caminho; ele drena a fila inteira
+    }
+    let controle = travar(&ESTADO).controle;
     if controle == 0 {
+        AVISO_PENDENTE.store(false, Ordering::SeqCst);
         return;
     }
     unsafe {
@@ -312,33 +363,48 @@ fn enfileirar(evento: Evento) {
     }
 }
 
-fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) {
-    std::thread::spawn(move || {
-        let mut ultimo_porcento: i64 = -1;
-        let mut progresso = |feito: u64, total: u64| {
-            let porcento = if total == 0 {
-                100
-            } else {
-                (feito * 100 / total) as i64
+/// Inicia a thread de conversão; devolve `false` se ela não pôde ser
+/// criada (quem chama desfaz o estado "convertendo").
+fn converter_em_segundo_plano(cue: PathBuf, formato: Formato, sem_compressao: bool) -> bool {
+    let criada = std::thread::Builder::new()
+        .name("conversao".to_string())
+        .spawn(move || {
+            let mut ultimo_porcento: i64 = -1;
+            let mut progresso = |feito: u64, total: u64| {
+                // u128: feito * 100 não estoura; teto de 100%.
+                let porcento = if total == 0 {
+                    100
+                } else {
+                    ((feito as u128 * 100) / total as u128).min(100) as i64
+                };
+                // Só avisa quando o porcento muda, para não inundar a fila.
+                if porcento != ultimo_porcento {
+                    ultimo_porcento = porcento;
+                    enfileirar(Evento::Progresso(porcento as f64));
+                }
             };
-            // Só avisa quando o porcento muda, para não inundar a fila.
-            if porcento != ultimo_porcento {
-                ultimo_porcento = porcento;
-                enfileirar(Evento::Progresso(porcento as f64));
+            let mut registrar = |linha: String| enfileirar(Evento::Linha(linha));
+            // Pânico na conversão não pode deixar o botão Converter
+            // desligado e a janela impossível de fechar para sempre.
+            let desfecho = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                conversao::converter(
+                    &cue,
+                    formato,
+                    sem_compressao,
+                    &mut registrar,
+                    &mut progresso,
+                )
+            }));
+            match desfecho {
+                Ok(Ok(())) => {}
+                Ok(Err(erro)) => enfileirar(Evento::Linha(format!("ERRO: {erro}"))),
+                Err(_) => enfileirar(Evento::Linha(
+                    "ERRO: falha interna inesperada durante a conversão.".to_string(),
+                )),
             }
-        };
-        let mut registrar = |linha: String| enfileirar(Evento::Linha(linha));
-        if let Err(erro) = conversao::converter(
-            &cue,
-            formato,
-            sem_compressao,
-            &mut registrar,
-            &mut progresso,
-        ) {
-            enfileirar(Evento::Linha(format!("ERRO: {erro}")));
-        }
-        enfileirar(Evento::Fim);
-    });
+            enfileirar(Evento::Fim);
+        });
+    criada.is_ok()
 }
 
 // ---------------------------------------------------------------------
@@ -349,11 +415,7 @@ fn alerta(titulo: &str, mensagem: &str) {
     unsafe {
         let alerta = novo("NSAlert");
         enviar1::<Id, ()>(alerta, seletor("setMessageText:"), texto_ns(titulo));
-        enviar1::<Id, ()>(
-            alerta,
-            seletor("setInformativeText:"),
-            texto_ns(mensagem),
-        );
+        enviar1::<Id, ()>(alerta, seletor("setInformativeText:"), texto_ns(mensagem));
         enviar1::<Id, Id>(alerta, seletor("addButtonWithTitle:"), texto_ns("OK"));
         enviar::<isize>(alerta, seletor("runModal"));
         enviar::<()>(alerta, seletor("release"));
@@ -361,7 +423,7 @@ fn alerta(titulo: &str, mensagem: &str) {
 }
 
 fn definir_campo(caminho: &str) {
-    let campo = ESTADO.lock().unwrap().campo_cue;
+    let campo = travar(&ESTADO).campo_cue;
     if campo != 0 {
         unsafe {
             enviar1::<Id, ()>(campo as Id, seletor("setStringValue:"), texto_ns(caminho));
@@ -370,8 +432,7 @@ fn definir_campo(caminho: &str) {
 }
 
 fn marcado(controle: usize) -> bool {
-    controle != 0
-        && unsafe { enviar::<isize>(controle as Id, seletor("state")) } == ESTADO_LIGADO
+    controle != 0 && unsafe { enviar::<isize>(controle as Id, seletor("state")) } == ESTADO_LIGADO
 }
 
 // ---------------------------------------------------------------------
@@ -379,8 +440,15 @@ fn marcado(controle: usize) -> bool {
 // ---------------------------------------------------------------------
 
 extern "C" fn acao_selecionar(_eu: Id, _metodo: Sel, _remetente: Id) {
+    let _ = proteger(|| acao_selecionar_interno(_eu, _metodo, _remetente));
+}
+
+fn acao_selecionar_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
     unsafe {
         let painel: Id = enviar(classe("NSOpenPanel"), seletor("openPanel"));
+        if painel.is_null() {
+            return;
+        }
         enviar1::<Id, ()>(
             painel,
             seletor("setTitle:"),
@@ -394,14 +462,22 @@ extern "C" fn acao_selecionar(_eu: Id, _metodo: Sel, _remetente: Id) {
         // se um dia for ignorado, o painel só deixa escolher qualquer
         // arquivo e a conversão avisa o erro. Sem dependência nova.
         let tipos = novo("NSMutableArray");
-        enviar1::<Id, ()>(tipos, seletor("addObject:"), texto_ns("cue"));
-        enviar1::<Id, ()>(tipos, seletor("addObject:"), texto_ns("CUE"));
-        enviar1::<Id, ()>(painel, seletor("setAllowedFileTypes:"), tipos);
-        enviar::<()>(tipos, seletor("release"));
+        if !tipos.is_null() {
+            // addObject: com objeto nulo levanta exceção no AppKit;
+            // texto_ns só devolve nulo se a classe NSString sumir.
+            for extensao in ["cue", "CUE"] {
+                let texto = texto_ns(extensao);
+                if !texto.is_null() {
+                    enviar1::<Id, ()>(tipos, seletor("addObject:"), texto);
+                }
+            }
+            enviar1::<Id, ()>(painel, seletor("setAllowedFileTypes:"), tipos);
+            enviar::<()>(tipos, seletor("release"));
+        }
 
         if enviar::<isize>(painel, seletor("runModal")) == RESPOSTA_OK {
             let url: Id = enviar(painel, seletor("URL"));
-            if !url.is_null() {
+            if !url.is_null() && enviar::<Bool>(url, seletor("isFileURL")) == SIM {
                 let caminho: Id = enviar(url, seletor("path"));
                 definir_campo(&texto_de_ns(caminho));
             }
@@ -410,18 +486,29 @@ extern "C" fn acao_selecionar(_eu: Id, _metodo: Sel, _remetente: Id) {
 }
 
 extern "C" fn acao_sobre(_eu: Id, _metodo: Sel, _remetente: Id) {
-    alerta(
-        &format!("Sobre o {NOME}"),
-        &plataforma::texto_sobre(),
-    );
+    let _ = proteger(|| acao_sobre_interno(_eu, _metodo, _remetente));
+}
+
+fn acao_sobre_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
+    alerta(&format!("Sobre o {NOME}"), &plataforma::texto_sobre());
 }
 
 /// Radios: a exclusividade é feita à mão pela etiqueta do remetente,
 /// sem depender do agrupamento automático do AppKit.
 extern "C" fn acao_formato(_eu: Id, _metodo: Sel, remetente: Id) {
+    let _ = proteger(|| acao_formato_interno(_eu, _metodo, remetente));
+}
+
+fn acao_formato_interno(_eu: Id, _metodo: Sel, remetente: Id) {
+    if remetente.is_null() {
+        return;
+    }
     let etiqueta = unsafe { enviar::<isize>(remetente, seletor("tag")) };
+    if !(1..=3).contains(&etiqueta) {
+        return;
+    }
     let (chd, iso, ambos) = {
-        let estado = ESTADO.lock().unwrap();
+        let estado = travar(&ESTADO);
         (estado.radio_chd, estado.radio_iso, estado.radio_ambos)
     };
     for (radio, valor) in [(chd, 1), (iso, 2), (ambos, 3)] {
@@ -442,8 +529,12 @@ extern "C" fn acao_formato(_eu: Id, _metodo: Sel, remetente: Id) {
 }
 
 extern "C" fn acao_converter(_eu: Id, _metodo: Sel, _remetente: Id) {
+    let _ = proteger(|| acao_converter_interno(_eu, _metodo, _remetente));
+}
+
+fn acao_converter_interno(_eu: Id, _metodo: Sel, _remetente: Id) {
     let (campo, radio_iso, radio_ambos, sem_compressao_caixa, botao, progresso) = {
-        let mut estado = ESTADO.lock().unwrap();
+        let mut estado = travar(&ESTADO);
         if estado.convertendo {
             return;
         }
@@ -464,7 +555,7 @@ extern "C" fn acao_converter(_eu: Id, _metodo: Sel, _remetente: Id) {
         texto_de_ns(valor)
     };
     if caminho.trim().is_empty() {
-        ESTADO.lock().unwrap().convertendo = false;
+        travar(&ESTADO).convertendo = false;
         alerta(NOME, "Selecione ou arraste um arquivo .cue primeiro.");
         return;
     }
@@ -484,36 +575,42 @@ extern "C" fn acao_converter(_eu: Id, _metodo: Sel, _remetente: Id) {
             enviar1::<f64, ()>(progresso as Id, seletor("setDoubleValue:"), 0.0);
         }
     }
-    converter_em_segundo_plano(
-        PathBuf::from(caminho.trim()),
-        formato,
-        sem_compressao,
-    );
+    if !converter_em_segundo_plano(PathBuf::from(caminho.trim()), formato, sem_compressao) {
+        travar(&ESTADO).convertendo = false;
+        if botao != 0 {
+            unsafe { enviar1::<Bool, ()>(botao as Id, seletor("setEnabled:"), SIM) };
+        }
+        alerta(
+            NOME,
+            "Não foi possível iniciar a conversão (falha ao criar a thread de trabalho).",
+        );
+    }
 }
 
 /// Drena a fila de eventos da conversão. Roda na thread principal,
 /// chamada via `performSelectorOnMainThread:...`.
 extern "C" fn atualizar_interface(_eu: Id, _metodo: Sel, _objeto: Id) {
-    let eventos: Vec<Evento> = FILA.lock().unwrap().drain(..).collect();
+    let _ = proteger(|| atualizar_interface_interno(_eu, _metodo, _objeto));
+}
+
+fn atualizar_interface_interno(_eu: Id, _metodo: Sel, _objeto: Id) {
+    // Limpa o aviso ANTES de drenar: evento que chegar durante a
+    // drenagem agenda um novo aviso, em vez de ficar preso na fila.
+    AVISO_PENDENTE.store(false, Ordering::SeqCst);
+    let eventos: Vec<Evento> = travar(&FILA).drain(..).collect();
     if eventos.is_empty() {
         return;
     }
     let (progresso, registro, botao) = {
-        let estado = ESTADO.lock().unwrap();
-        (
-            estado.progresso,
-            estado.registro,
-            estado.botao_converter,
-        )
+        let estado = travar(&ESTADO);
+        (estado.progresso, estado.registro, estado.botao_converter)
     };
-    let mut registro_mudou = false;
+    let mut linhas = String::new();
     for evento in eventos {
         match evento {
             Evento::Linha(linha) => {
-                let mut estado = ESTADO.lock().unwrap();
-                estado.texto_registro.push_str(&linha);
-                estado.texto_registro.push('\n');
-                registro_mudou = true;
+                linhas.push_str(&linha);
+                linhas.push('\n');
             }
             Evento::Progresso(porcento) => {
                 if progresso != 0 {
@@ -521,13 +618,13 @@ extern "C" fn atualizar_interface(_eu: Id, _metodo: Sel, _objeto: Id) {
                         enviar1::<f64, ()>(
                             progresso as Id,
                             seletor("setDoubleValue:"),
-                            porcento,
+                            porcento.clamp(0.0, 100.0),
                         );
                     }
                 }
             }
             Evento::Fim => {
-                ESTADO.lock().unwrap().convertendo = false;
+                travar(&ESTADO).convertendo = false;
                 if botao != 0 {
                     unsafe {
                         enviar1::<Bool, ()>(botao as Id, seletor("setEnabled:"), SIM);
@@ -536,8 +633,23 @@ extern "C" fn atualizar_interface(_eu: Id, _metodo: Sel, _objeto: Id) {
             }
         }
     }
-    if registro_mudou && registro != 0 {
-        let texto = ESTADO.lock().unwrap().texto_registro.clone();
+    if !linhas.is_empty() && registro != 0 {
+        let texto = {
+            let mut estado = travar(&ESTADO);
+            estado.texto_registro.push_str(&linhas);
+            // Mantém só o fim do registro: sem teto, cada lote
+            // recopiaria o texto inteiro para o NSTextView e a
+            // memória cresceria com a conversão.
+            const TETO: usize = 60_000;
+            if estado.texto_registro.len() > TETO {
+                let mut corte = estado.texto_registro.len() - TETO;
+                while !estado.texto_registro.is_char_boundary(corte) {
+                    corte += 1;
+                }
+                estado.texto_registro.drain(..corte);
+            }
+            estado.texto_registro.clone()
+        };
         unsafe {
             enviar1::<Id, ()>(registro as Id, seletor("setString:"), texto_ns(&texto));
             let atual: Id = enviar(registro as Id, seletor("string"));
@@ -557,7 +669,47 @@ extern "C" fn atualizar_interface(_eu: Id, _metodo: Sel, _objeto: Id) {
 /// Fechar a janela encerra o aplicativo (comportamento esperado de um
 /// conversor de janela única).
 extern "C" fn encerrar_sem_janelas(_eu: Id, _metodo: Sel, _aplicativo: Id) -> Bool {
+    proteger(|| encerrar_sem_janelas_interno(_eu, _metodo, _aplicativo)).unwrap_or(SIM)
+}
+
+fn encerrar_sem_janelas_interno(_eu: Id, _metodo: Sel, _aplicativo: Id) -> Bool {
     SIM
+}
+
+/// Fechar a janela durante a conversão mataria o processo no meio da
+/// escrita do arquivo: recusa e avisa (delegado da janela).
+extern "C" fn janela_deve_fechar(_eu: Id, _metodo: Sel, _janela: Id) -> Bool {
+    proteger(|| {
+        if travar(&ESTADO).convertendo {
+            alerta(
+                NOME,
+                "Uma conversão está em andamento. Aguarde ela terminar antes de fechar, \
+                 para não deixar o arquivo incompleto.",
+            );
+            NAO
+        } else {
+            SIM
+        }
+    })
+    .unwrap_or(SIM)
+}
+
+/// Cmd+Q / encerrar durante a conversão: idem (delegado do aplicativo).
+/// NSApplicationTerminateReply: cancelar = 0, encerrar agora = 1.
+extern "C" fn aplicativo_deve_encerrar(_eu: Id, _metodo: Sel, _aplicativo: Id) -> isize {
+    proteger(|| {
+        if travar(&ESTADO).convertendo {
+            alerta(
+                NOME,
+                "Uma conversão está em andamento. Aguarde ela terminar antes de encerrar, \
+                 para não deixar o arquivo incompleto.",
+            );
+            0
+        } else {
+            1
+        }
+    })
+    .unwrap_or(1)
 }
 
 // ---------------------------------------------------------------------
@@ -572,24 +724,35 @@ fn arrastar_tem_arquivo(remetente: Id) -> bool {
             return false;
         }
         let tipos: Id = enviar(area, seletor("types"));
+        let tipo_arquivo = texto_ns("public.file-url");
         !tipos.is_null()
-            && enviar1::<Id, Bool>(
-                tipos,
-                seletor("containsObject:"),
-                texto_ns("public.file-url"),
-            ) == SIM
+            && !tipo_arquivo.is_null()
+            && enviar1::<Id, Bool>(tipos, seletor("containsObject:"), tipo_arquivo) == SIM
     }
 }
 
 extern "C" fn arrastar_entrou(_eu: Id, _metodo: Sel, remetente: Id) -> usize {
-    if arrastar_tem_arquivo(remetente) {
+    proteger(|| arrastar_entrou_interno(_eu, _metodo, remetente)).unwrap_or(0)
+}
+
+fn arrastar_entrou_interno(_eu: Id, _metodo: Sel, remetente: Id) -> usize {
+    if !arrastar_tem_arquivo(remetente) {
+        return 0; // NSDragOperationNone
+    }
+    // Só promete cópia se a origem permite cópia.
+    let mascara: usize = unsafe { enviar(remetente, seletor("draggingSourceOperationMask")) };
+    if mascara & ARRASTAR_COPIAR != 0 {
         ARRASTAR_COPIAR
     } else {
-        0 // NSDragOperationNone
+        0
     }
 }
 
 extern "C" fn arrastar_preparar(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
+    proteger(|| arrastar_preparar_interno(_eu, _metodo, remetente)).unwrap_or(NAO)
+}
+
+fn arrastar_preparar_interno(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
     if arrastar_tem_arquivo(remetente) {
         SIM
     } else {
@@ -598,17 +761,22 @@ extern "C" fn arrastar_preparar(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
 }
 
 extern "C" fn arrastar_soltou(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
+    proteger(|| arrastar_soltou_interno(_eu, _metodo, remetente)).unwrap_or(NAO)
+}
+
+fn arrastar_soltou_interno(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
     unsafe {
         let area: Id = enviar(remetente, seletor("draggingPasteboard"));
         if area.is_null() {
             return NAO;
         }
         // Caminho moderno: ler objetos NSURL da área de transferência.
-        let classes: Id = enviar1::<Id, Id>(
-            classe("NSArray"),
-            seletor("arrayWithObject:"),
-            classe("NSURL"),
-        );
+        let classe_url = classe("NSURL");
+        if classe_url.is_null() {
+            return NAO;
+        }
+        let classes: Id =
+            enviar1::<Id, Id>(classe("NSArray"), seletor("arrayWithObject:"), classe_url);
         let urls: Id = enviar2::<Id, Id, Id>(
             area,
             seletor("readObjectsForClasses:options:"),
@@ -617,6 +785,11 @@ extern "C" fn arrastar_soltou(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
         );
         if !urls.is_null() && enviar::<usize>(urls, seletor("count")) > 0 {
             let url: Id = enviar1::<usize, Id>(urls, seletor("objectAtIndex:"), 0);
+            // URL que não é de arquivo (http:, texto solto) não vira
+            // caminho no campo.
+            if url.is_null() || enviar::<Bool>(url, seletor("isFileURL")) != SIM {
+                return NAO;
+            }
             let caminho: Id = enviar(url, seletor("path"));
             let caminho = texto_de_ns(caminho);
             if !caminho.is_empty() {
@@ -625,18 +798,11 @@ extern "C" fn arrastar_soltou(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
             }
         }
         // Reserva: a URL do arquivo como texto ("public.file-url").
-        let texto_url: Id = enviar1::<Id, Id>(
-            area,
-            seletor("stringForType:"),
-            texto_ns("public.file-url"),
-        );
+        let texto_url: Id =
+            enviar1::<Id, Id>(area, seletor("stringForType:"), texto_ns("public.file-url"));
         if !texto_url.is_null() {
-            let url: Id = enviar1::<Id, Id>(
-                classe("NSURL"),
-                seletor("URLWithString:"),
-                texto_url,
-            );
-            if !url.is_null() {
+            let url: Id = enviar1::<Id, Id>(classe("NSURL"), seletor("URLWithString:"), texto_url);
+            if !url.is_null() && enviar::<Bool>(url, seletor("isFileURL")) == SIM {
                 let caminho: Id = enviar(url, seletor("path"));
                 let caminho = texto_de_ns(caminho);
                 if !caminho.is_empty() {
@@ -655,31 +821,30 @@ extern "C" fn arrastar_soltou(_eu: Id, _metodo: Sel, remetente: Id) -> Bool {
 
 /// Cria (ou reaproveita) uma subclasse com os métodos dados.
 /// Cada método é (seletor, função, codificação de tipos Objective-C).
-fn criar_classe(
-    nome: &str,
-    superclasse: &str,
-    metodos: &[(&str, usize, &str)],
-) -> Id {
+fn criar_classe(nome: &str, superclasse: &str, metodos: &[(&str, usize, &str)]) -> Id {
     unsafe {
-        let nome_c = CString::new(nome).unwrap();
-        let mut classe_nova = objc_allocateClassPair(
-            classe(superclasse),
-            nome_c.as_ptr(),
-            0,
-        );
+        let nome_c = CString::new(nome).unwrap_or_default();
+        let mut classe_nova = objc_allocateClassPair(classe(superclasse), nome_c.as_ptr(), 0);
         if classe_nova.is_null() {
-            // Já existe (não deve acontecer num processo novo).
+            // Já existe (não deve acontecer num processo novo) ou a
+            // superclasse não foi encontrada: devolve o que houver
+            // (quem chama confere nulo antes de usar).
             classe_nova = objc_getClass(nome_c.as_ptr());
             return classe_nova;
         }
         for (nome_metodo, funcao, tipos) in metodos {
-            let tipos_c = CString::new(*tipos).unwrap();
-            class_addMethod(
+            let tipos_c = CString::new(*tipos).unwrap_or_default();
+            let adicionou = class_addMethod(
                 classe_nova,
                 seletor(nome_metodo),
                 *funcao as *const c_void,
                 tipos_c.as_ptr(),
             );
+            if adicionou == NAO {
+                // Método que não entrou é recurso que não funciona
+                // (ex.: fechar durante a conversão): deixar rastro.
+                eprintln!("{NOME}: método {nome_metodo} não foi registrado em {nome}");
+            }
         }
         objc_registerClassPair(classe_nova);
         classe_nova
@@ -705,6 +870,9 @@ fn fonte(tamanho: f64, negrito: bool) -> Id {
 }
 
 fn adicionar(pai: Id, filho: Id, mascara: usize) {
+    if pai.is_null() || filho.is_null() {
+        return;
+    }
     unsafe {
         if mascara != 0 {
             enviar1::<usize, ()>(filho, seletor("setAutoresizingMask:"), mascara);
@@ -714,7 +882,14 @@ fn adicionar(pai: Id, filho: Id, mascara: usize) {
 }
 
 /// Rótulo de texto (`NSTextField` não editável, sem moldura).
-fn rotulo(pai: Id, texto: &str, quadro: Retangulo, tamanho_fonte: f64, negrito: bool, quebrar: bool) {
+fn rotulo(
+    pai: Id,
+    texto: &str,
+    quadro: Retangulo,
+    tamanho_fonte: f64,
+    negrito: bool,
+    quebrar: bool,
+) {
     unsafe {
         let campo: Id = enviar1::<Id, Id>(
             classe("NSTextField"),
@@ -722,7 +897,10 @@ fn rotulo(pai: Id, texto: &str, quadro: Retangulo, tamanho_fonte: f64, negrito: 
             texto_ns(texto),
         );
         enviar1::<Retangulo, ()>(campo, seletor("setFrame:"), quadro);
-        enviar1::<Id, ()>(campo, seletor("setFont:"), fonte(tamanho_fonte, negrito));
+        let fonte_rotulo = fonte(tamanho_fonte, negrito);
+        if !fonte_rotulo.is_null() {
+            enviar1::<Id, ()>(campo, seletor("setFont:"), fonte_rotulo);
+        }
         if quebrar {
             enviar1::<isize, ()>(campo, seletor("setLineBreakMode:"), QUEBRA_POR_PALAVRA);
             enviar1::<isize, ()>(campo, seletor("setMaximumNumberOfLines:"), 0);
@@ -753,8 +931,14 @@ fn botao(
         } else {
             enviar1::<isize, ()>(botao, seletor("setBezelStyle:"), MOLDURA_ARREDONDADA);
         }
-        enviar1::<Id, ()>(botao, seletor("setTitle:"), texto_ns(titulo));
-        enviar1::<Id, ()>(botao, seletor("setFont:"), fonte(13.0, false));
+        let titulo_ns = texto_ns(titulo);
+        if !titulo_ns.is_null() {
+            enviar1::<Id, ()>(botao, seletor("setTitle:"), titulo_ns);
+        }
+        let fonte_botao = fonte(13.0, false);
+        if !fonte_botao.is_null() {
+            enviar1::<Id, ()>(botao, seletor("setFont:"), fonte_botao);
+        }
         if etiqueta != 0 {
             enviar1::<isize, ()>(botao, seletor("setTag:"), etiqueta);
         }
@@ -785,11 +969,16 @@ fn montar_menu(aplicativo: Id, controle: Id) {
             let menu: Id = enviar(classe("NSMenu"), seletor("alloc"));
             let menu: Id = enviar1::<Id, Id>(menu, seletor("initWithTitle:"), texto_ns(titulo));
             for item in itens {
-                enviar1::<Id, ()>(menu, seletor("addItem:"), *item);
+                if !item.is_null() {
+                    enviar1::<Id, ()>(menu, seletor("addItem:"), *item);
+                }
             }
             menu
         };
+        // Um NSMenuItem só pode estar em um menu: reaproveitar o
+        // mesmo separador nos dois menus o arrancava do primeiro.
         let separador: Id = enviar(classe("NSMenuItem"), seletor("separatorItem"));
+        let separador_editar: Id = enviar(classe("NSMenuItem"), seletor("separatorItem"));
 
         let sobre = item(&format!("Sobre o {NOME}"), Some("sobre:"), "");
         enviar1::<Id, ()>(sobre, seletor("setTarget:"), controle);
@@ -810,7 +999,7 @@ fn montar_menu(aplicativo: Id, controle: Id) {
             &[
                 item("Desfazer", Some("undo:"), "z"),
                 item("Refazer", Some("redo:"), "Z"),
-                separador,
+                separador_editar,
                 item("Recortar", Some("cut:"), "x"),
                 item("Copiar", Some("copy:"), "c"),
                 item("Colar", Some("paste:"), "v"),
@@ -834,6 +1023,11 @@ pub fn executar() {
         let pool = novo("NSAutoreleasePool");
 
         let aplicativo: Id = enviar(classe("NSApplication"), seletor("sharedApplication"));
+        if aplicativo.is_null() {
+            eprintln!("{NOME} {VERSAO}: não foi possível iniciar o AppKit.");
+            eprintln!("Use a CLI completa: cue2chd ajuda");
+            std::process::exit(1);
+        }
         enviar1::<isize, Bool>(
             aplicativo,
             seletor("setActivationPolicy:"),
@@ -843,9 +1037,21 @@ pub fn executar() {
         // Classes criadas em tempo de execução: controle (target-action
         // e delegados), vista de conteúdo e janela (arrastar-e-soltar).
         let metodos_arrastar: [(&str, usize, &str); 3] = [
-            ("draggingEntered:", arrastar_entrou as *const () as usize, "Q@:@"),
-            ("prepareForDragOperation:", arrastar_preparar as *const () as usize, "B@:@"),
-            ("performDragOperation:", arrastar_soltou as *const () as usize, "B@:@"),
+            (
+                "draggingEntered:",
+                arrastar_entrou as *const () as usize,
+                "Q@:@",
+            ),
+            (
+                "prepareForDragOperation:",
+                arrastar_preparar as *const () as usize,
+                "B@:@",
+            ),
+            (
+                "performDragOperation:",
+                arrastar_soltou as *const () as usize,
+                "B@:@",
+            ),
         ];
         let classe_controle = criar_classe(
             "Cue2ChdControle",
@@ -855,20 +1061,44 @@ pub fn executar() {
                 ("sobre:", acao_sobre as *const () as usize, "v@:@"),
                 ("formatoMudou:", acao_formato as *const () as usize, "v@:@"),
                 ("converter:", acao_converter as *const () as usize, "v@:@"),
-                ("atualizarInterface:", atualizar_interface as *const () as usize, "v@:@"),
+                (
+                    "atualizarInterface:",
+                    atualizar_interface as *const () as usize,
+                    "v@:@",
+                ),
                 (
                     "applicationShouldTerminateAfterLastWindowClosed:",
                     encerrar_sem_janelas as *const () as usize,
                     "B@:@",
                 ),
+                (
+                    "windowShouldClose:",
+                    janela_deve_fechar as *const () as usize,
+                    "B@:@",
+                ),
+                (
+                    "applicationShouldTerminate:",
+                    aplicativo_deve_encerrar as *const () as usize,
+                    "q@:@",
+                ),
             ],
         );
         let classe_vista = criar_classe("Cue2ChdVista", "NSView", &metodos_arrastar);
         let classe_janela = criar_classe("Cue2ChdJanela", "NSWindow", &metodos_arrastar);
+        if classe_controle.is_null() || classe_vista.is_null() || classe_janela.is_null() {
+            eprintln!("{NOME} {VERSAO}: não foi possível criar as classes da GUI.");
+            eprintln!("Use a CLI completa: cue2chd ajuda");
+            std::process::exit(1);
+        }
 
         let controle: Id = enviar(classe_controle, seletor("alloc"));
         let controle: Id = enviar(controle, seletor("init"));
-        ESTADO.lock().unwrap().controle = controle as usize;
+        if controle.is_null() {
+            eprintln!("{NOME} {VERSAO}: não foi possível criar o controle da GUI.");
+            eprintln!("Use a CLI completa: cue2chd ajuda");
+            std::process::exit(1);
+        }
+        travar(&ESTADO).controle = controle as usize;
         enviar1::<Id, ()>(aplicativo, seletor("setDelegate:"), controle);
         // Ícone oficial (PNG embutido) no Dock e na janela.
         {
@@ -878,8 +1108,12 @@ pub fn executar() {
                 icone::ICONE_256_PNG.as_ptr(),
                 icone::ICONE_256_PNG.len(),
             );
-            let imagem: Id = enviar(classe("NSImage"), seletor("alloc"));
-            let imagem: Id = enviar1::<Id, Id>(imagem, seletor("initWithData:"), dados);
+            let imagem: Id = if dados.is_null() {
+                NULO
+            } else {
+                let imagem: Id = enviar(classe("NSImage"), seletor("alloc"));
+                enviar1::<Id, Id>(imagem, seletor("initWithData:"), dados)
+            };
             if !imagem.is_null() {
                 enviar1::<Id, ()>(aplicativo, seletor("setApplicationIconImage:"), imagem);
             }
@@ -897,11 +1131,15 @@ pub fn executar() {
             FUNDO_BUFFERIZADO,
             NAO,
         );
-        enviar1::<Id, ()>(
-            janela,
-            seletor("setTitle:"),
-            texto_ns(&format!("{NOME} {VERSAO} — CUE/BIN para CHD e ISO")),
-        );
+        if janela.is_null() {
+            eprintln!("{NOME} {VERSAO}: não foi possível criar a janela.");
+            eprintln!("Use a CLI completa: cue2chd ajuda");
+            std::process::exit(1);
+        }
+        let titulo_janela = texto_ns(&format!("{NOME} {VERSAO} — CUE/BIN para CHD e ISO"));
+        if !titulo_janela.is_null() {
+            enviar1::<Id, ()>(janela, seletor("setTitle:"), titulo_janela);
+        }
         enviar1::<Tamanho, ()>(
             janela,
             seletor("setMinSize:"),
@@ -915,27 +1153,25 @@ pub fn executar() {
 
         let vista: Id = enviar(classe_vista, seletor("alloc"));
         let vista: Id = enviar1::<Retangulo, Id>(vista, seletor("initWithFrame:"), quadro_janela);
+        if vista.is_null() {
+            eprintln!("{NOME} {VERSAO}: não foi possível criar a vista da janela.");
+            eprintln!("Use a CLI completa: cue2chd ajuda");
+            std::process::exit(1);
+        }
         enviar1::<Id, ()>(janela, seletor("setContentView:"), vista);
 
         // Arrastar-e-soltar arquivo na janela: registrado na vista de
         // conteúdo e também na janela.
         let tipos_arrastar = novo("NSMutableArray");
-        enviar1::<Id, ()>(
-            tipos_arrastar,
-            seletor("addObject:"),
-            texto_ns("public.file-url"),
-        );
-        enviar1::<Id, ()>(
-            vista,
-            seletor("registerForDraggedTypes:"),
-            tipos_arrastar,
-        );
-        enviar1::<Id, ()>(
-            janela,
-            seletor("registerForDraggedTypes:"),
-            tipos_arrastar,
-        );
-        enviar::<()>(tipos_arrastar, seletor("release"));
+        let tipo_arquivo = texto_ns("public.file-url");
+        if !tipos_arrastar.is_null() && !tipo_arquivo.is_null() {
+            enviar1::<Id, ()>(tipos_arrastar, seletor("addObject:"), tipo_arquivo);
+            enviar1::<Id, ()>(vista, seletor("registerForDraggedTypes:"), tipos_arrastar);
+            enviar1::<Id, ()>(janela, seletor("registerForDraggedTypes:"), tipos_arrastar);
+        }
+        if !tipos_arrastar.is_null() {
+            enviar::<()>(tipos_arrastar, seletor("release"));
+        }
 
         // Campo do .cue + botão Selecionar...
         rotulo(
@@ -947,14 +1183,16 @@ pub fn executar() {
             false,
         );
         let campo_cue = novo_com_quadro("NSTextField", retangulo(16.0, 484.0, 500.0, 26.0));
-        enviar1::<Id, ()>(campo_cue, seletor("setFont:"), fonte(13.0, false));
-        enviar1::<Id, ()>(
-            campo_cue,
-            seletor("setPlaceholderString:"),
-            texto_ns("Caminho do arquivo .cue"),
-        );
+        let fonte_campo = fonte(13.0, false);
+        if !fonte_campo.is_null() {
+            enviar1::<Id, ()>(campo_cue, seletor("setFont:"), fonte_campo);
+        }
+        let dica_campo = texto_ns("Caminho do arquivo .cue");
+        if !dica_campo.is_null() {
+            enviar1::<Id, ()>(campo_cue, seletor("setPlaceholderString:"), dica_campo);
+        }
         adicionar(vista, campo_cue, REDIM_LARGURA | REDIM_MARGEM_INFERIOR);
-        botao(
+        let botao_selecionar = botao(
             vista,
             controle,
             "Selecionar...",
@@ -963,14 +1201,23 @@ pub fn executar() {
             Some("selecionar:"),
             0,
         );
+        if !botao_selecionar.is_null() {
+            // Ancorado à direita: sem a margem esquerda flexível, o
+            // campo (que estica) passava por cima do botão ao
+            // alargar a janela.
+            enviar1::<usize, ()>(
+                botao_selecionar,
+                seletor("setAutoresizingMask:"),
+                REDIM_MARGEM_ESQUERDA | REDIM_MARGEM_INFERIOR,
+            );
+        }
 
         // Formato de saída (caixa de grupo atrás dos radios).
         let caixa = novo_com_quadro("NSBox", retangulo(16.0, 344.0, 628.0, 86.0));
-        enviar1::<Id, ()>(
-            caixa,
-            seletor("setTitle:"),
-            texto_ns("Formato de saída"),
-        );
+        let titulo_caixa = texto_ns("Formato de saída");
+        if !titulo_caixa.is_null() {
+            enviar1::<Id, ()>(caixa, seletor("setTitle:"), titulo_caixa);
+        }
         enviar1::<isize, ()>(caixa, seletor("setTitlePosition:"), TITULO_NO_TOPO);
         adicionar(vista, caixa, REDIM_LARGURA | REDIM_MARGEM_INFERIOR);
 
@@ -1032,10 +1279,8 @@ pub fn executar() {
             Some("sobre:"),
             0,
         );
-        let progresso = novo_com_quadro(
-            "NSProgressIndicator",
-            retangulo(272.0, 307.0, 372.0, 20.0),
-        );
+        let progresso =
+            novo_com_quadro("NSProgressIndicator", retangulo(272.0, 307.0, 372.0, 20.0));
         enviar1::<isize, ()>(progresso, seletor("setStyle:"), PROGRESSO_BARRA);
         enviar1::<Bool, ()>(progresso, seletor("setIndeterminate:"), NAO);
         enviar1::<f64, ()>(progresso, seletor("setMinValue:"), 0.0);
@@ -1054,25 +1299,16 @@ pub fn executar() {
         );
 
         // Área de registro rolável.
-        let rolagem = novo_com_quadro(
-            "NSScrollView",
-            retangulo(16.0, 16.0, 628.0, 220.0),
-        );
+        let rolagem = novo_com_quadro("NSScrollView", retangulo(16.0, 16.0, 628.0, 220.0));
         enviar1::<Bool, ()>(rolagem, seletor("setHasVerticalScroller:"), SIM);
         enviar1::<Bool, ()>(rolagem, seletor("setHasHorizontalScroller:"), NAO);
         enviar1::<isize, ()>(rolagem, seletor("setBorderType:"), BORDA_AFUNDADA);
-        let registro = novo_com_quadro(
-            "NSTextView",
-            retangulo(0.0, 0.0, 628.0, 220.0),
-        );
+        let registro = novo_com_quadro("NSTextView", retangulo(0.0, 0.0, 628.0, 220.0));
         enviar1::<Bool, ()>(registro, seletor("setEditable:"), NAO);
         enviar1::<Bool, ()>(registro, seletor("setSelectable:"), SIM);
         enviar1::<Bool, ()>(registro, seletor("setRichText:"), NAO);
-        let fonte_mono: Id = enviar1::<f64, Id>(
-            classe("NSFont"),
-            seletor("userFixedPitchFontOfSize:"),
-            11.0,
-        );
+        let fonte_mono: Id =
+            enviar1::<f64, Id>(classe("NSFont"), seletor("userFixedPitchFontOfSize:"), 11.0);
         if !fonte_mono.is_null() {
             enviar1::<Id, ()>(registro, seletor("setFont:"), fonte_mono);
         }
@@ -1107,7 +1343,7 @@ pub fn executar() {
         adicionar(vista, rolagem, REDIM_LARGURA | REDIM_ALTURA);
 
         {
-            let mut estado = ESTADO.lock().unwrap();
+            let mut estado = travar(&ESTADO);
             estado.campo_cue = campo_cue as usize;
             estado.radio_chd = radio_chd as usize;
             estado.radio_iso = radio_iso as usize;

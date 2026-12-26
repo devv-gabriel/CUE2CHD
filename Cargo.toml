@@ -1,6 +1,6 @@
 [package]
 name = "cue2chd"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "Conversor de imagens CUE/BIN para CHD v5 e ISO 9660, em Rust puro, sem dependências externas"
 license = "GPL-3.0-only"
