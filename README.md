@@ -1,4 +1,20 @@
-# CUE2CHD
+<p align="center">
+  <img src="icones/cue2chd-256.png" alt="Ícone do CUE2CHD: disco CUE se convertendo em CHD" width="180">
+</p>
+
+<h1 align="center">CUE2CHD</h1>
+
+<p align="center">
+  Conversor de <strong>CUE/BIN</strong> para <strong>CHD v5</strong> e <strong>ISO 9660</strong><br>
+  Rust puro · zero dependências externas · Windows, Linux e macOS
+</p>
+
+<p align="center">
+  <a href="LICENSE">GNU GPL v3</a> ·
+  <a href="https://devv-gabriel.github.io/CUE2CHD/">Site do projeto</a> ·
+  <a href="https://github.com/devv-gabriel/CUE2CHD/releases">Downloads</a>
+</p>
+
 
 Conversor de imagens **CUE/BIN** para **CHD v5** e **ISO 9660**, em Rust puro.
 
@@ -12,12 +28,39 @@ Conversor de imagens **CUE/BIN** para **CHD v5** e **ISO 9660**, em Rust puro.
   só a API gráfica do próprio sistema (Win32 no Windows, X11 no Linux,
   Cocoa/AppKit no macOS), via FFI direto, sem biblioteca externa.
 
+## Downloads: executáveis prontos
+
+Não pode ou não quer compilar? O escopo do projeto inclui **arquivos
+executáveis distribuíveis**, prontos para baixar e usar, publicados nas
+[releases do GitHub](https://github.com/devv-gabriel/CUE2CHD/releases).
+É só baixar o arquivo do seu sistema e abrir — sem instalar Rust, sem
+compilar nada:
+
+| Arquivo | Para |
+|---|---|
+| `cue2chd-<versão>-windows-x86_64.exe` | PCs Windows comuns (Intel/AMD 64 bits) |
+| `cue2chd-<versão>-windows-arm64.exe` | Windows em ARM64 |
+| `cue2chd-<versão>-linux-x86_64.elf` | Linux 64 bits (Intel/AMD) |
+| `cue2chd-<versão>-linux-arm64.elf` | Linux em ARM64 |
+| `cue2chd-<versão>-codigo-fonte.zip` | código-fonte completo da versão |
+| `SHA256SUMS` | hashes SHA-256 para conferir os arquivos baixados |
+
+Executável único com ícone oficial: sem argumentos abre a janela; com
+comandos, é a CLI. Sem instalador e sem runtime para instalar. No Linux,
+se o sistema pedir, marque o arquivo como executável antes de abrir.
+Os pacotes prontos cobrem **Windows e Linux**; nos demais sistemas,
+compile a partir do código-fonte (seção abaixo). Confira o SHA-256 do
+arquivo baixado com o publicado junto da release.
+
+Site do projeto (português, inglês e espanhol):
+https://devv-gabriel.github.io/CUE2CHD/
+
 ## Plataformas e interfaces
 
 | Sistema | Interface |
 |---|---|
 | **Windows** | `dist/cue2chd-<versão>-windows-x86_64.exe` (ou `-windows-arm64.exe`, ver compilação cruzada abaixo) com ícone oficial embutido: GUI nativa Win32 sem argumentos, CLI completa com comandos |
-| **Linux** | `dist/cue2chd-<versão>-linux-x86_64.elf` com ícone oficial na janela (+ PNGs em `dist/icones/`): GUI nativa X11 sem argumentos (Wayland via XWayland), CLI completa com comandos |
+| **Linux** | `dist/cue2chd-<versão>-linux-x86_64.elf` (ou `-linux-arm64.elf`, ver compilação cruzada abaixo) com ícone oficial na janela (+ PNGs em `dist/icones/`): GUI nativa X11 sem argumentos (Wayland via XWayland), CLI completa com comandos |
 | **macOS** | `dist/CUE2CHD-<versão>-macos-<arquitetura>.dmg` contendo `CUE2CHD.app` com ícone oficial e o executável único dentro: GUI nativa Cocoa/AppKit, CLI completa. O DMG é gerado no próprio Mac com `hdiutil` |
 | **Outros sistemas** | executável único `cue2chd`, **versão CLI**: só a linha de comando completa, que avisa isso ao iniciar. Sem GUI nesses sistemas |
 
@@ -104,8 +147,16 @@ ARM pela emulação x86-64 do próprio sistema (mais lenta que o nativo).
 O caminho inverso também funciona: num Windows ARM64 com o alvo
 `x86_64-pc-windows-msvc` instalado, o script gera os dois.
 
-Linux — gera `dist/cue2chd-<versão>-linux-<arquitetura>.elf`, copia os
-ícones PNG oficiais para `dist/icones/` e confere com `ldd`. O `.elf` usa só
+Linux — gera `dist/cue2chd-<versão>-linux-x86_64.elf` identificado por
+arquitetura, copia os ícones PNG oficiais para `dist/icones/` e confere
+com `ldd`. Rodando em Linux x86_64 (inclusive WSL), se o alvo
+`aarch64-unknown-linux-gnu` (`rustup target add aarch64-unknown-linux-gnu`),
+o linker cruzado (`sudo apt install -y gcc-aarch64-linux-gnu`) e a libX11
+arm64 (`sudo dpkg --add-architecture arm64`, `sudo apt update`,
+`sudo apt install -y libx11-dev:arm64`) estiverem disponíveis, o mesmo
+script gera também `dist/cue2chd-<versão>-linux-arm64.elf` e mostra o
+SHA-256 dos dois; faltando qualquer um, avisa o que instalar sem quebrar
+o nativo. O caminho inverso também funciona num Linux ARM64. O `.elf` usa só
 bibliotecas do sistema (libc e libX11) e roda nas distribuições Linux da
 mesma arquitetura com glibc igual ou mais nova que a da máquina que
 compilou — para distribuir para sistemas antigos, compile num sistema
@@ -209,3 +260,19 @@ python3 ferramentas/validar_chd.py jogo.chd
 Códigos de saída do validador: `0` válido, `1` inválido/ilegível (com o
 motivo em português, sem traceback), `2` erro de uso. Ele cobre `cdzl` e
 sem compressão; CHD com `cdlz`/`cdfl` é recusado com motivo.
+
+
+## Estrutura do repositório
+
+```text
+src/          código-fonte Rust (núcleo, CLI e GUIs nativas)
+tests/        testes automatizados e de auditoria
+ferramentas/  scripts de compilação e validação
+icones/       ícone oficial e formatos gerados
+site/         site trilíngue de arquivo único
+docs/         cópia pronta para o GitHub Pages (/docs)
+```
+
+`target/` e `dist/` são gerados localmente e ficam fora do Git pelo
+`.gitignore`, assim como imagens de disco (`.cue`, `.bin`, `.chd`, `.iso`)
+e executáveis compilados.
