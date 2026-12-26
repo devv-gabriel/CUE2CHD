@@ -1,0 +1,226 @@
+// CUE2CHD — conversor de CUE/BIN para CHD v5 e ISO 9660
+// Copyright (C) 2026 Gabriel Santos <dev.os@outlook.com>
+//
+// Este programa é software livre: você pode redistribuí-lo e/ou modificá-lo
+// sob os termos da GNU General Public License, versão 3, como publicada
+// pela Free Software Foundation.
+//
+// Este programa é distribuído na esperança de ser útil, mas SEM NENHUMA
+// GARANTIA. Veja a GNU General Public License para mais detalhes.
+//
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Extração da trilha de dados para ISO 9660 padrão (setores de 2048),
+//! o formato que qualquer emulador lê. ISO não carrega trilhas de áudio:
+//! quem chama recebe o aviso explícito para mostrar ao usuário.
+
+use crate::disco::{ler_setor_bruto, Disco, Resultado, TipoTrilha, Trilha};
+use crate::hash::{hex, Md5, Sha1};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+pub struct RelatorioIso {
+    pub bytes_saida: u64,
+    pub setores: u64,
+    pub trilha: u32,
+    pub sha1: String,
+    pub md5: String,
+    pub avisos: Vec<String>,
+    pub estrutura: Vec<String>,
+}
+
+/// Setor de usuário de 2048 bytes a partir do setor bruto da trilha.
+fn setor_usuario(trilha: &Trilha, bruto: &[u8]) -> ([u8; 2048], Option<String>) {
+    let mut saida = [0u8; 2048];
+    match trilha.tipo {
+        TipoTrilha::Modo1 | TipoTrilha::Modo2Form1 => {
+            saida.copy_from_slice(&bruto[..2048]);
+            (saida, None)
+        }
+        TipoTrilha::Modo1Raw => {
+            // sync(12) + cabeçalho(4) + dados(2048) + EDC/ECC
+            saida.copy_from_slice(&bruto[16..16 + 2048]);
+            (saida, None)
+        }
+        TipoTrilha::Modo2 => {
+            // subcabeçalho(8) + dados; forma 2 guarda 2324 bytes
+            let forma2 = bruto.get(2).map(|b| b & 0x20 != 0).unwrap_or(false);
+            saida.copy_from_slice(&bruto[8..8 + 2048]);
+            (
+                saida,
+                forma2.then(|| {
+                    "setores MODE2 forma 2 (2324 bytes): o ISO guarda os primeiros 2048 de cada setor".to_string()
+                }),
+            )
+        }
+        TipoTrilha::Modo2Raw => {
+            // sync(12) + cabeçalho(4) + subcabeçalho(8) + dados(2048)
+            let forma2 = bruto.get(18).map(|b| b & 0x20 != 0).unwrap_or(false);
+            saida.copy_from_slice(&bruto[24..24 + 2048]);
+            (
+                saida,
+                forma2.then(|| {
+                    "setores MODE2 forma 2 (2324 bytes): o ISO guarda os primeiros 2048 de cada setor".to_string()
+                }),
+            )
+        }
+        TipoTrilha::Audio => (saida, Some("trilha de áudio não vai para ISO".into())),
+    }
+}
+
+pub fn escrever_iso(
+    disco: &Disco,
+    destino: &Path,
+    progresso: &mut dyn FnMut(u64, u64),
+) -> Resultado<RelatorioIso> {
+    let trilha = disco
+        .primeira_dados()
+        .ok_or("este disco não tem trilha de dados: ISO só guarda dados (use CHD para disco de áudio)")?
+        .clone();
+    let mut avisos: Vec<String> = Vec::new();
+    let audios = disco
+        .trilhas
+        .iter()
+        .filter(|t| t.tipo == TipoTrilha::Audio)
+        .count();
+    if audios > 0 {
+        avisos.push(format!(
+            "ISO não carrega áudio: {audios} trilha(s) de áudio ficaram de fora. Para o disco completo, converta para CHD"
+        ));
+    }
+    let outras_dados = disco
+        .trilhas
+        .iter()
+        .filter(|t| t.tipo.eh_dados() && t.numero != trilha.numero)
+        .count();
+    if outras_dados > 0 {
+        avisos.push(format!(
+            "o disco tem {outras_dados} outra(s) trilha(s) de dados: o ISO guarda só a trilha {} (a primeira de dados)",
+            trilha.numero
+        ));
+    }
+
+    // Começa no INDEX 01 (pula o pregap físico gravado).
+    let inicio = if trilha.pregap_fisico { trilha.pregap } else { 0 };
+    let setores = trilha.quadros - inicio;
+    let mut arquivo = File::create(destino)
+        .map_err(|e| format!("não consegui criar '{}': {e}", destino.display()))?;
+    let mut sha = Sha1::novo();
+    let mut md5 = Md5::novo();
+    let mut avisou_forma2 = false;
+    for i in 0..setores {
+        let bruto = ler_setor_bruto(&trilha, inicio + i)?;
+        let (setor, aviso) = setor_usuario(&trilha, &bruto);
+        if let Some(aviso) = aviso {
+            if !avisou_forma2 {
+                avisos.push(aviso);
+                avisou_forma2 = true;
+            }
+        }
+        arquivo.write_all(&setor).map_err(|e| e.to_string())?;
+        sha.atualizar(&setor);
+        md5.atualizar(&setor);
+        progresso(i + 1, setores);
+    }
+    arquivo.flush().map_err(|e| e.to_string())?;
+    drop(arquivo);
+
+    let estrutura = validar_iso(destino)?;
+    Ok(RelatorioIso {
+        bytes_saida: setores * 2048,
+        setores,
+        trilha: trilha.numero,
+        sha1: hex(&sha.finalizar()),
+        md5: hex(&md5.finalizar()),
+        avisos,
+        estrutura,
+    })
+}
+
+/// Valida a estrutura ISO 9660: tamanho múltiplo de 2048 e descritores
+/// de volume (primário, suplementar/Joliet e terminador) a partir do setor 16.
+pub fn validar_iso(caminho: &Path) -> Resultado<Vec<String>> {
+    let mut arquivo =
+        File::open(caminho).map_err(|e| format!("não consegui abrir '{}': {e}", caminho.display()))?;
+    let tamanho = arquivo.metadata().map_err(|e| e.to_string())?.len();
+    let mut linhas: Vec<String> = Vec::new();
+    if tamanho % 2048 != 0 {
+        linhas.push(format!(
+            "ATENÇÃO: tamanho {tamanho} não é múltiplo de 2048"
+        ));
+    } else {
+        linhas.push(format!(
+            "tamanho múltiplo de 2048: {} setores",
+            tamanho / 2048
+        ));
+    }
+    if tamanho < 17 * 2048 {
+        linhas.push("arquivo pequeno demais para ISO 9660 (sem descritor de volume)".into());
+        return Ok(linhas);
+    }
+    let mut achou_primario = false;
+    let mut achou_terminador = false;
+    for setor in 16..64u64 {
+        if (setor + 1) * 2048 > tamanho {
+            break;
+        }
+        arquivo
+            .seek(SeekFrom::Start(setor * 2048))
+            .map_err(|e| e.to_string())?;
+        let mut cabecalho = [0u8; 64];
+        arquivo.read_exact(&mut cabecalho).map_err(|e| e.to_string())?;
+        if &cabecalho[1..6] != b"CD001" {
+            if setor == 16 {
+                linhas.push(
+                    "setor 16 sem assinatura CD001: a trilha de dados não é ISO 9660 (pode ser outro sistema de arquivos; o ISO foi extraído mesmo assim)"
+                        .into(),
+                );
+            }
+            break;
+        }
+        let tipo = cabecalho[0];
+        match tipo {
+            1 => {
+                achou_primario = true;
+                let rotulo = String::from_utf8_lossy(&cabecalho[40..64])
+                    .trim_matches(|c: char| c == ' ' || c == '\0')
+                    .to_string();
+                linhas.push(format!(
+                    "setor {setor}: descritor primário (PVD), volume '{rotulo}'"
+                ));
+                // Tamanho do volume declarado (both-endian, campo em 80).
+                arquivo
+                    .seek(SeekFrom::Start(setor * 2048 + 80))
+                    .map_err(|e| e.to_string())?;
+                let mut campo = [0u8; 8];
+                arquivo.read_exact(&mut campo).map_err(|e| e.to_string())?;
+                let declarado = u32::from_le_bytes([campo[0], campo[1], campo[2], campo[3]]);
+                if declarado as u64 == tamanho / 2048 {
+                    linhas.push(format!(
+                        "tamanho do volume declarado confere: {declarado} setores"
+                    ));
+                } else {
+                    linhas.push(format!(
+                        "volume declara {declarado} setores; o arquivo tem {} (diferença comum quando a trilha traz setores extras)",
+                        tamanho / 2048
+                    ));
+                }
+            }
+            2 => linhas.push(format!(
+                "setor {setor}: descritor suplementar (Joliet/UDF)"
+            )),
+            0 => linhas.push(format!("setor {setor}: registro de boot (El Torito)")),
+            255 => {
+                achou_terminador = true;
+                linhas.push(format!("setor {setor}: terminador de descritores"));
+                break;
+            }
+            outro => linhas.push(format!("setor {setor}: descritor tipo {outro}")),
+        }
+    }
+    if achou_primario && !achou_terminador {
+        linhas.push("ATENÇÃO: terminador de descritores não encontrado".into());
+    }
+    Ok(linhas)
+}

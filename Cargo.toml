@@ -1,0 +1,29 @@
+[package]
+name = "cue2chd"
+version = "1.1.0"
+edition = "2021"
+description = "Conversor de imagens CUE/BIN para CHD v5 e ISO 9660, em Rust puro, sem dependências externas"
+license = "GPL-3.0-only"
+
+# Zero crates externas: só a biblioteca padrão do Rust.
+# DEFLATE, SHA-1, MD5 e CRC são implementados neste projeto.
+# GUI nativa por sistema, via FFI direto, sem biblioteca gráfica externa:
+# Windows Win32, Linux X11, macOS Cocoa/AppKit. Outros sistemas: versão CLI.
+
+[lib]
+name = "conversor_cue_bin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cue2chd"
+path = "src/main.rs"
+
+[[bin]]
+name = "cue2chd-gui"
+path = "src/gui.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
